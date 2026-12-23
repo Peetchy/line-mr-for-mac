@@ -330,6 +330,20 @@ bool isChatRoomToggle(const QWidget *w)
     return false;
 }
 
+// The arrow at the end of a chat's announcement bar unfolds the list of announcements, and folds it
+// again (the same down-arrow icon as the button that scrolls to the latest message).
+QString announcementArrowName(const QWidget *w)
+{
+    if (!inAnnouncementPanel(w) || !iconSource(w).contains(QLatin1StringView("down-arrow")))
+        return QString();
+    const QWidget *panel = ancestorInheriting(w, "ChatAnnouncementPanel");
+    for (const QWidget *child : panel->findChildren<QWidget *>(Qt::FindDirectChildrenOnly)) {
+        if (inheritsClass(child, "LcListView") && !child->isHidden())
+            return label("Fold announcements");
+    }
+    return label("Show all announcements");
+}
+
 QString chatRoomToggleName(const QWidget *w)
 {
     return label(chatRoomHidden(w->window()) ? "Show or hide chat room, chat room hidden"
@@ -348,6 +362,8 @@ QString iconDerivedName(const QWidget *w)
         return chatRoomToggleName(w);
     if (const int arrow = chatSearchArrow(w); arrow != 0)
         return label(arrow < 0 ? "Previous result" : "Next result");
+    if (const QString name = announcementArrowName(w); !name.isEmpty())
+        return name;
     for (const char *prop : { "iconSource", "source", "icon", "imageSource", "image", "defaultSource" }) {
         const QString path = stringProp(w, prop);
         if (!path.isEmpty()) {
@@ -1524,7 +1540,18 @@ void LineAccessibleButton::press()
         }
         void *self = target;
         void *args[] = { nullptr, &self };
-        emitSignal(target, "clicked()");
+        // Some act on the mouse button itself (the viewer's Previous / Next): they have no clicked() receiver.
+        if (!isSignalConnected(target, "clicked()") && !isSignalConnected(target, "clicked(LcButton*)")) {
+            int x = target->width() / 2, y = target->height() / 2;
+            void *at[] = { nullptr, &x, &y };
+            a11yLog("[press] %s: no clicked() receiver, pressed %d released %d", qUtf8Printable(iconSource(target)),
+                    int(isSignalConnected(target, "pressed(int,int)")), int(isSignalConnected(target, "released(int,int)")));
+            emitSignal(target, "pressed(int,int)", at);
+            if (guard)
+                emitSignal(target, "released(int,int)", at);
+        }
+        if (guard)
+            emitSignal(target, "clicked()");
         if (guard)
             emitSignal(target, "clicked(LcButton*)", args);
         if (guard) {
@@ -2261,8 +2288,7 @@ QString LineAccessibleQuickWidget::text(QAccessible::Text t) const
     // The viewer stacks an image panel and a video panel (both "visible"); this widget is the video's.
     if (!inheritsClass(widget()->window(), "MediaViewerWindow"))
         return QString();
-    const QWidget *videoPanel = ancestorInheriting(widget(), "VideoPlayerPanel");
-    const QString kind = label(!videoPanel || videoPanel->isVisible() ? "Video" : "Photo");
+    const QString kind = label(viewerVideoPanelShown(widget()) ? "Video" : "Photo");
     const QString sent = viewerSenderInfo(widget()->window());
     return sent.isEmpty() ? kind : kind + QStringLiteral(", ") + sent;
 }

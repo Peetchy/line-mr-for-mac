@@ -64,6 +64,8 @@ constexpr LineLayout kLayouts[] = {
       0x3f0, 0x400, 0x420, 0x418, 0x528, 0 },
     { "26.6.0", "4004", { kLineImage, 0x1018ea7f4, 0x1018ea968 }, { kCallImage, 0x100781d74, 0x100781ee8 },
       0x410, 0x420, 0x440, 0x430, 0x540, 0x418 },
+    { "26.7.0", "4043", { kLineImage, 0x101b14630, 0x101b147a4 }, { kCallImage, 0x10087ccb0, 0x10087ce24 },
+      0x410, 0x420, 0x440, 0x430, 0x540, 0x418 },
 };
 
 constexpr ptrdiff_t kLcTextDataOffset = 0x698;
@@ -488,6 +490,9 @@ const LabelTranslations kLabels[] = {
     { "More", "เพิ่มเติม", "その他", "更多", "更多" },
     { "Notifications off", "ปิดการแจ้งเตือนอยู่", "通知オフ", "通知已关闭", "通知已關閉" },
     { "Scroll to latest message", "เลื่อนไปข้อความล่าสุด", "最新のメッセージへ移動", "滚动到最新消息", "捲動到最新訊息" },
+    { "Announcements", "ประกาศ", "アナウンス", "公告", "公告" },
+    { "Show all announcements", "แสดงประกาศทั้งหมด", "アナウンスをすべて表示", "显示全部公告", "顯示全部公告" },
+    { "Fold announcements", "พับประกาศ", "アナウンスを折りたたむ", "收起公告", "收合公告" },
     { "Hide thumbnails", "ซ่อนภาพย่อ", "サムネイルを隠す", "隐藏缩略图", "隱藏縮圖" },
     { "Show thumbnails", "แสดงภาพย่อ", "サムネイルを表示", "显示缩略图", "顯示縮圖" },
     { "Create chat", "สร้างแชท", "トークを作成", "创建聊天", "建立聊天" },
@@ -1001,6 +1006,24 @@ QWidget *ancestorInheriting(const QWidget *w, const char *className)
 bool inMentionSuggester(const QWidget *w)
 {
     return w && (inheritsClass(w, "UserMentionSuggester") || ancestorInheriting(w, "UserMentionSuggester"));
+}
+
+bool viewerVideoPanelShown(const QWidget *inVideoPanel)
+{
+    const QWidget *panel = ancestorInheriting(inVideoPanel, "VideoPlayerPanel");
+    if (!panel || !panel->isVisible())
+        return false;
+    const QObjectList siblings = panel->parentWidget() ? panel->parentWidget()->children() : QObjectList();
+    for (qsizetype i = siblings.indexOf(const_cast<QWidget *>(panel)) + 1; i < siblings.size(); ++i) {
+        if (inheritsClass(siblings.at(i), "AbstractMediaPanel") && static_cast<QWidget *>(siblings.at(i))->isVisible())
+            return false; // the picture panel lies over it
+    }
+    return true;
+}
+
+bool inAnnouncementPanel(const QWidget *w)
+{
+    return w && (inheritsClass(w, "ChatAnnouncementPanel") || ancestorInheriting(w, "ChatAnnouncementPanel"));
 }
 
 bool mentionSuggesterShown(const QWidget *input)

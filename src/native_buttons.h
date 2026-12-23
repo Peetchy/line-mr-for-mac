@@ -11,6 +11,11 @@ namespace line_a11y {
 // action or tooltip). Cheap when there is nothing to do; called by the watchdog.
 void labelNativeButtons();
 
+// LINE's window can come up with the NSWindow itself as first responder: Qt then gets no key at all
+// until a Tab or a click (seen right after LINE opens). Hands the keyboard to Qt's view in the key
+// window in that case. Called by the watchdog.
+void giveKeyboardToQtView();
+
 // One line per native button (label, image, action, target, frame), for widget-dump.txt.
 QStringList nativeButtonReport();
 

@@ -1,9 +1,16 @@
 # LINE.app macOS VoiceOver accessibility bridge
 
 LINE_APP     ?= /Applications/LINE.app
-# Qt headers and frameworks to build against: LINE's own (6.6.3), or the official Qt 6.6.3 'lib'
-# directory where LINE is not installed (CI: make QT_FW=$QT_ROOT_DIR/lib). Both give the same imports.
-QT_FW        ?= $(LINE_APP)/Contents/Frameworks
+# Qt headers and frameworks to build against. LINE 26.7 ships its Qt 6.6.3 without headers, so this
+# is the official Qt 6.6.3 'lib' directory: 'make qt' downloads it into .qt/ (CI passes
+# QT_FW=$QT_ROOT_DIR/lib). The imports are the same as when built against LINE's own frameworks.
+QT_VERSION   := 6.6.3
+QT_DIR       := .qt
+# A Qt download mirror; aqt checks the files against download.qt.io's checksums.
+QT_MIRROR    ?= https://mirrors.dotsrc.org/qtproject
+QT_FW        ?= $(CURDIR)/$(QT_DIR)/$(QT_VERSION)/macos/lib
+# What the test programs run with: LINE's own Qt.
+LINE_FW      := $(LINE_APP)/Contents/Frameworks
 ARCH         := arm64
 MACOS_MIN    := 14.0
 
@@ -21,7 +28,7 @@ CALL_A11Y_DIR := $(CACHE_DIR)/jp.naver.line.mac.LineCall/a11y
 CALL_INSTALLED := $(CALL_A11Y_DIR)/platformthemes/libline_a11y.dylib
 
 # Distribution: LINE MR.app (opens LINE with the bridge), an installer package and a disk image.
-VERSION      ?= 0.4.0
+VERSION      ?= 0.4.1
 APP_ID       := io.github.peetchy.line-mr
 APP_NAME     := LINE MR
 APP_BUNDLE   := $(BUILD)/$(APP_NAME).app
@@ -49,13 +56,19 @@ SOURCES      := src/a11y_log.mm src/keyboard_help.mm src/transcribe_request.mm s
 HEADERS      := $(wildcard src/*.h)
 OBJECTS      := $(patsubst src/%.mm,$(BUILD)/obj/%.o,$(SOURCES))
 
-.PHONY: all install uninstall test unit-test check-load clean check-qt app pkg dmg dist
+.PHONY: qt all install uninstall test unit-test check-load clean check-qt app pkg dmg dist
 
 all: $(DYLIB) $(SHIM) $(AX_INSPECT)
 
 check-qt:
 	@test -f "$(QT_FW)/QtCore.framework/Headers/qglobal.h" || \
-	  { echo "error: Qt headers not found in $(QT_FW) (install LINE, or pass QT_FW=<Qt 6.6.3>/lib)"; exit 1; }
+	  { echo "error: Qt headers not found in $(QT_FW) (run 'make qt', or pass QT_FW=<Qt 6.6.3>/lib)"; exit 1; }
+
+# The official Qt 6.6.3 (about 850 MB on disk without its debug symbols); needs uv (https://docs.astral.sh/uv/).
+qt:
+	uvx --from aqtinstall aqt install-qt mac desktop $(QT_VERSION) clang_64 --archives qtbase qtdeclarative --outputdir $(QT_DIR) --base $(QT_MIRROR)
+	rm -f aqtinstall.log
+	find $(QT_DIR) -name '*.dSYM' -prune -exec rm -rf {} +
 
 $(BUILD)/obj/%.o: src/%.mm $(HEADERS) | check-qt
 	@mkdir -p $(dir $@)
@@ -104,7 +117,7 @@ test: all
 # LINE's own message text and what the bridge adds to it (does not touch LINE).
 $(BUILD)/test_native_message_text: tests/test_native_message_text.cpp src/native_message_text.h | check-qt
 	@mkdir -p $(BUILD)
-	$(CXX) $(CXXFLAGS) -Isrc $< -o $@ -arch $(ARCH) -F$(QT_FW) -framework QtCore -framework QtGui -Wl,-rpath,$(QT_FW)
+	$(CXX) $(CXXFLAGS) -Isrc $< -o $@ -arch $(ARCH) -F$(QT_FW) -framework QtCore -framework QtGui -Wl,-rpath,$(LINE_FW)
 
 unit-test: $(BUILD)/test_native_message_text
 	QT_PLUGIN_PATH=/Applications/LINE.app/Contents/PlugIns $(BUILD)/test_native_message_text
@@ -113,7 +126,7 @@ unit-test: $(BUILD)/test_native_message_text
 $(BUILD)/plugin_load_check: tests/plugin_load_check.mm | check-qt
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) -x objective-c++ $< -o $@ -arch $(ARCH) -F$(QT_FW) \
-	  -framework QtCore -framework QtGui -framework QtWidgets -Wl,-rpath,$(QT_FW)
+	  -framework QtCore -framework QtGui -framework QtWidgets -Wl,-rpath,$(LINE_FW)
 
 check-load: install $(BUILD)/plugin_load_check
 	QT_PLUGIN_PATH="$(A11Y_DIR)" QT_QPA_PLATFORM_PLUGIN_PATH="$(LINE_APP)/Contents/PlugIns/platforms" \

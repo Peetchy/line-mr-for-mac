@@ -79,9 +79,14 @@ struct YouTubeVideoInfo {
     let duration: Double
     let isLive: Bool
     let formats: [[String: Any]]
+    /// The title as yt-dlp writes it in file names ("" if not told).
+    let fileTitle: String
 
     init(_ doc: [String: Any]) {
         title = doc["title"] as? String ?? doc["id"] as? String ?? ""
+        // yt-dlp's default name: "Title [id].ext" (probe() adds it).
+        let name = doc["filename"] as? String ?? ""
+        fileTitle = name.range(of: " [\(doc["id"] as? String ?? "")].", options: .backwards).map { String(name[..<$0.lowerBound]) } ?? ""
         duration = (doc["duration"] as? NSNumber)?.doubleValue ?? 0
         let status = doc["live_status"] as? String ?? ""
         isLive = (doc["is_live"] as? Bool ?? false) || status == "is_live" || status == "is_upcoming"
@@ -111,6 +116,111 @@ struct YouTubeVideoInfo {
         guard let best = (h264.isEmpty ? video : h264).max(by: { size($0) < size($1) }) else { return 0 }
         return hasAudio(best) ? size(best) : size(best) + audioSize
     }
+
+    private func number(_ f: [String: Any], _ key: String) -> Double { (f[key] as? NSNumber)?.doubleValue ?? 0 }
+    private func text(_ f: [String: Any], _ key: String) -> String { f[key] as? String ?? "" }
+
+    /// Frames per second of the MP4 at `height` (0 if unknown).
+    func frameRate(_ height: Int) -> Int {
+        let video = formats.filter { Int(number($0, "height")) == height && hasVideo($0) }
+        let h264 = video.filter { text($0, "vcodec").hasPrefix("avc1") }
+        return Int((h264.isEmpty ? video : h264).map { number($0, "fps") }.max() ?? 0)
+    }
+
+    /// YouTube's own sound streams, best first: in the video's own language (not the dubbed ones), without
+    /// the ones with levelled loudness ("DRC").
+    var soundStreams: [YouTubeSound] {
+        var sounds = formats.filter {
+            text($0, "vcodec") == "none" && hasAudio($0) && number($0, "abr") > 0
+                && ["opus", "mp4a", "ec-3", "ac-3"].contains(where: text($0, "acodec").hasPrefix) // not IAMF: nothing plays it
+                && !text($0, "format_id").hasSuffix("-drc") && !text($0, "format_note").contains("DRC")
+        }
+        if let own = sounds.map({ number($0, "language_preference") }).max() {
+            sounds = sounds.filter { number($0, "language_preference") == own }
+        }
+        if sounds.contains(where: { size($0) > 0 }) { sounds = sounds.filter { size($0) > 0 } }
+        return sounds.map {
+            YouTubeSound(id: text($0, "format_id"), codec: text($0, "acodec"), kbps: Int(number($0, "abr").rounded()),
+                         hertz: Int(number($0, "asr")), channels: Int(number($0, "audio_channels")), size: size($0))
+        }.sorted { $0.quality > $1.quality }
+    }
+
+    /// One stream for each resolution, frame rate and HDR / not, best first: the newest kind of video of
+    /// each (AV1, VP9, H.264: yt-dlp's own order).
+    var pictureStreams: [YouTubePicture] {
+        func rank(_ codec: String) -> Int {
+            codec.hasPrefix("av01") ? 3 : codec.hasPrefix("vp9") || codec.hasPrefix("vp09") ? 2 : 1
+        }
+        var best: [Int: (picture: YouTubePicture, rate: Double)] = [:]
+        for f in formats where hasVideo(f) && number(f, "height") >= 144 {
+            let picture = YouTubePicture(id: text(f, "format_id"), codec: text(f, "vcodec"), height: Int(number(f, "height")),
+                                         fps: Int(number(f, "fps").rounded()), hdr: !["", "SDR"].contains(text(f, "dynamic_range")),
+                                         hasSound: hasAudio(f), size: size(f))
+            // Streams with a known size first: the others (HLS) give their peak rate.
+            func weight(_ p: YouTubePicture) -> Int { (p.size > 0 ? 20 : 0) + (p.hasSound ? 0 : 10) + rank(p.codec) }
+            if let old = best[picture.key], (weight(old.picture), old.rate) >= (weight(picture), number(f, "tbr")) { continue }
+            best[picture.key] = (picture, number(f, "tbr"))
+        }
+        return best.values.map(\.picture).sorted { $0.key > $1.key }
+    }
+}
+
+struct YouTubeSound {
+    let id: String, codec: String
+    let kbps: Int, hertz: Int, channels: Int
+    let size: Int64
+
+    /// Opus sounds better than AAC at the same rate.
+    var quality: Int { codec == "opus" ? kbps * 6 / 5 : kbps }
+
+    var codecName: String {
+        codec == "opus" ? "Opus" : codec.hasPrefix("mp4a") ? "AAC" : codec.hasPrefix("ec-3") ? "Dolby Digital Plus"
+            : codec.hasPrefix("ac-3") ? "Dolby Digital" : codec
+    }
+
+    var name: String {
+        var parts = [codecName, "\(kbps) kbps"]
+        if hertz > 0 { parts.append(String(format: "%g kHz", Double(hertz) / 1000)) }
+        if channels == 1 { parts.append(tr("mono", "โมโน")) }
+        if channels > 2 { parts.append(tr("surround, \(channels) channels", "เสียงรอบทิศทาง \(channels) ช่อง")) }
+        return parts.joined(separator: ", ")
+    }
+}
+
+struct YouTubePicture {
+    let id: String, codec: String
+    let height: Int, fps: Int
+    let hdr: Bool, hasSound: Bool
+    let size: Int64
+
+    /// Orders by height, HDR, then more than 30 frames per second; also what is remembered.
+    var key: Int { height * 10 + (hdr ? 2 : 0) + (fps > 30 ? 1 : 0) }
+    var name: String { "\(height)p" + (fps > 30 ? ", \(fps) fps" : "") + (hdr ? ", HDR" : "") }
+}
+
+/// What the Format choice offers; the raw values are remembered ("youtubeFormat").
+enum YouTubeFormat: String, CaseIterable {
+    case mp4, mkv, original, mp3
+
+    var title: String {
+        switch self {
+        case .mp4: return tr("Video (MP4)", "วิดีโอ (MP4)")
+        case .mkv: return tr("Video, highest quality (MKV)", "วิดีโอ คุณภาพสูงสุด (MKV)")
+        case .original: return tr("Audio, original quality (not converted)", "เสียง คุณภาพต้นฉบับ (ไม่แปลงไฟล์)")
+        case .mp3: return tr("Audio (MP3)", "เสียง (MP3)")
+        }
+    }
+}
+
+/// One entry of the Quality choice.
+struct YouTubeQuality {
+    let title: String
+    /// Height, kbps, YouTubePicture.key, or for original sound 0 (Opus or whatever is best) / 1 (AAC).
+    let value: Int
+    /// The streams to take (yt-dlp's -f), nil: chosen by `value`.
+    var streams: String?
+    /// For the file name when one of this title is already there.
+    let label: String
 }
 
 struct YouTubePlaylistInfo {
@@ -127,7 +237,7 @@ struct YouTubePlaylistInfo {
 enum YouTubeChoices {
     /// Heights offered for a playlist (its videos differ: the best up to that height is taken).
     static let playlistHeights = [2160, 1440, 1080, 720, 480, 360]
-    static let audioKbps = [320, 192, 128]
+    static let audioKbps = [320, 256, 192, 128]
     static let defaultHeight = 1080
     static let defaultKbps = 192
 
@@ -485,10 +595,16 @@ private func youTubeCommonArguments() -> [String] {
 }
 
 func youTubeProbeArguments(_ url: String, playlist: Bool) -> [String] {
-    youTubeCommonArguments() + ["-J"] + (playlist ? ["--flat-playlist", "--yes-playlist"] : ["--no-playlist"]) + [url]
+    youTubeCommonArguments() + ["-J"]
+        + (playlist ? ["--flat-playlist", "--yes-playlist"] : ["--no-playlist", "--print", "video:FILENAME %(filename)s"]) + [url]
 }
 
-func youTubeDownloadArguments(_ url: String, folder: String, audio: Bool, height: Int?, kbps: Int, playlist: Bool) -> [String] {
+/// The original sound: Opus or AAC, which can be saved as they are (yt-dlp turns other kinds into MP3).
+private let youTubeBestSound = "ba[acodec=opus]/ba[acodec^=mp4a]/ba/b"
+
+/// `name`: added to the file name ("" as a rule).
+func youTubeDownloadArguments(_ url: String, folder: String, format: YouTubeFormat, quality: YouTubeQuality, playlist: Bool,
+                              name: String = "") -> [String] {
     var args = youTubeCommonArguments() + [
         "--newline", "--progress",
         "--progress-template", "download:LMR %(progress.status)s %(progress._percent_str)s %(info.playlist_index)s %(info.n_entries)s",
@@ -500,14 +616,30 @@ func youTubeDownloadArguments(_ url: String, folder: String, audio: Bool, height
         // One folder per playlist, numbered in its order; an unavailable video does not stop the rest.
         args += ["--yes-playlist", "--ignore-errors", "-o", "%(playlist_title)s/%(playlist_index)03d %(title)s.%(ext)s"]
     } else {
-        args += ["--no-playlist", "-o", "%(title)s.%(ext)s"]
+        args += ["--no-playlist", "-o", "%(title)s\(name.isEmpty ? "" : " (\(name))").%(ext)s"]
     }
-    if audio {
-        args += ["-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "\(kbps)K"]
-    } else {
+    let height = quality.value
+    switch format {
+    case .mp3:
+        args += ["-f", "ba[acodec!^=iamf]/ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "\(quality.value)K"]
+    case .original:
+        let aac = "ba[acodec^=mp4a]/" + youTubeBestSound
+        let wanted = quality.streams.map { $0 + "/" } ?? ""
+        args += ["-f", wanted + (quality.value == 1 ? aac : youTubeBestSound)]
+        // Opus comes in a WebM file: copied into an .opus one, not converted. (Dolby sound stays in the
+        // M4A it comes in: -x would turn it into MP3.)
+        if quality.value != 2 { args += ["-x", "--audio-format", "best"] }
+    case .mp4:
         // Best up to the height, H.264 + AAC where YouTube has it (plays everywhere), always an MP4 file.
-        let sort = (height.map { "res:\($0)," } ?? "res,") + "vcodec:h264,acodec:aac"
-        args += ["-f", "bv*+ba/b", "-S", sort, "--merge-output-format", "mp4", "--remux-video", "mp4"]
+        args += ["-f", "bv*+ba/b", "-S", "res:\(height),vcodec:h264,acodec:aac", "--merge-output-format", "mp4", "--remux-video", "mp4"]
+    case .mkv:
+        // The streams as they are; yt-dlp's own order (frame rate, HDR, AV1, VP9) decides for a playlist.
+        if let streams = quality.streams {
+            args += ["-f", streams + "/bv*+ba/b"]
+        } else {
+            args += ["-f", "bv*+ba[acodec!^=iamf]/bv*+ba/b", "-S", "res:\(height)"]
+        }
+        args += ["--merge-output-format", "mkv", "--remux-video", "mkv"]
     }
     return args + [url]
 }
@@ -570,13 +702,14 @@ final class YouTubeJob: NSObject, NSWindowDelegate {
     private let whatPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let formatPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let qualityPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let hintLabel = NSTextField(wrappingLabelWithString: "")
     private let folderLabel = NSTextField(labelWithString: "")
     private let dontShow = NSButton(checkboxWithTitle: tr("Don't show this again", "ไม่ต้องแสดงอีก"), target: nil, action: nil)
     private let closeButton = NSButton(title: tr("Cancel", "ยกเลิก"), target: nil, action: nil)
 
     private var info: YouTubeVideoInfo?
     private var playlist: YouTubePlaylistInfo?
-    private var qualities: [Int] = []
+    private var qualities: [YouTubeQuality] = []
     private var folder: URL
     private var files: [String] = []
     /// Work in progress: its results are dropped once the window moved on (`generation`) or closed.
@@ -612,6 +745,7 @@ final class YouTubeJob: NSObject, NSWindowDelegate {
         window.center()
         statusLabel.preferredMaxLayoutWidth = 520
         titleLabel.preferredMaxLayoutWidth = 400
+        hintLabel.preferredMaxLayoutWidth = 400
         progress.style = .bar
         progress.minValue = 0
         progress.maxValue = 100
@@ -859,16 +993,27 @@ final class YouTubeJob: NSObject, NSWindowDelegate {
             log("youtube: address not available (\(reason)): \(detail)")
             return .failure(YouTubeModuleError(reason: reason == "other" && detail.isEmpty ? "network" : reason, detail: detail))
         }
-        guard let doc = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        // "FILENAME <name>" on a line of its own, then the document.
+        var fileName: String?
+        var json = data
+        for line in data.split(separator: 0x0a) {
+            if line.first == UInt8(ascii: "{") {
+                json = Data(line)
+            } else if let text = String(data: Data(line), encoding: .utf8), text.hasPrefix("FILENAME ") {
+                fileName = String(text.dropFirst(9))
+            }
+        }
+        guard var doc = try? JSONSerialization.jsonObject(with: json) as? [String: Any] else {
             return .failure(YouTubeModuleError(reason: "other", detail: "no answer"))
         }
+        if let fileName { doc["filename"] = fileName }
         return .success(doc)
     }
 
     // MARK: Choices
 
     private var wholePlaylist: Bool { playlist != nil && (info == nil || whatPopup.indexOfSelectedItem == 1) }
-    private var audioOnly: Bool { formatPopup.indexOfSelectedItem == 1 }
+    private var format: YouTubeFormat { YouTubeFormat.allCases[max(0, formatPopup.indexOfSelectedItem)] }
 
     private func lengthText(_ seconds: Double) -> String {
         let total = Int(seconds), h = total / 3600, m = total / 60 % 60, s = total % 60
@@ -894,8 +1039,9 @@ final class YouTubeJob: NSObject, NSWindowDelegate {
         whatPopup.action = #selector(choiceChanged)
         whatPopup.setAccessibilityLabel(tr("Download", "ดาวน์โหลด"))
         formatPopup.removeAllItems()
-        formatPopup.addItems(withTitles: [tr("Video (MP4)", "วิดีโอ (MP4)"), tr("Audio only (MP3)", "เสียงอย่างเดียว (MP3)")])
-        formatPopup.selectItem(at: defaults.string(forKey: "youtubeFormat") == "mp3" ? 1 : 0)
+        formatPopup.addItems(withTitles: YouTubeFormat.allCases.map(\.title))
+        let last = defaults.string(forKey: "youtubeFormat").flatMap(YouTubeFormat.init(rawValue:)) ?? .mp4
+        formatPopup.selectItem(at: YouTubeFormat.allCases.firstIndex(of: last) ?? 0)
         formatPopup.target = self
         formatPopup.action = #selector(choiceChanged)
         formatPopup.setAccessibilityLabel(tr("Format", "รูปแบบ"))
@@ -911,6 +1057,7 @@ final class YouTubeJob: NSObject, NSWindowDelegate {
         if both { rows.append([NSTextField(labelWithString: tr("Download:", "ดาวน์โหลด:")), whatPopup]) }
         rows.append([NSTextField(labelWithString: tr("Format:", "รูปแบบ:")), formatPopup])
         rows.append([NSTextField(labelWithString: tr("Quality:", "คุณภาพ:")), qualityPopup])
+        rows.append([NSGridCell.emptyContentView, hintLabel])
         let browse = NSButton(title: tr("Browse...", "เลือก..."), target: self, action: #selector(browse))
         browse.setAccessibilityLabel(tr("Choose the folder for YouTube downloads", "เลือกโฟลเดอร์สำหรับเก็บไฟล์ที่ดาวน์โหลดจาก YouTube"))
         let folderRow = buttons([folderLabel, browse])
@@ -922,6 +1069,7 @@ final class YouTubeJob: NSObject, NSWindowDelegate {
         let views: [NSView] = [statusLabel, grid, buttons([download, closeButton])]
         NSLayoutConstraint.activate([folderLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 300)])
         show(views, focus: both ? whatPopup : formatPopup)
+        fitWindow()
         announce(tr("Ready to download. Choose the format and quality.", "พร้อมดาวน์โหลด เลือกรูปแบบและคุณภาพ"))
     }
 
@@ -934,27 +1082,93 @@ final class YouTubeJob: NSObject, NSWindowDelegate {
     }
 
     private func fillQualities() {
-        qualityPopup.removeAllItems()
-        qualities = []
         let single = wholePlaylist ? nil : info
-        if audioOnly {
-            for kbps in YouTubeChoices.audioKbps {
-                let size = single.map { Int64($0.duration * Double(kbps) * 125) } ?? 0
-                qualities.append(kbps)
-                qualityPopup.addItem(withTitle: qualityTitle("\(kbps) kbps", size))
+        let sounds = single?.soundStreams ?? []
+        var selected = 0
+        var hint = ""
+        switch format {
+        case .mp3:
+            qualities = YouTubeChoices.audioKbps.map { kbps in
+                YouTubeQuality(title: qualityTitle("\(kbps) kbps", single.map { Int64($0.duration * Double(kbps) * 125) } ?? 0),
+                               value: kbps, label: "\(kbps) kbps")
             }
             let preferred = defaults.object(forKey: "youtubeAudioKbps") as? Int ?? YouTubeChoices.defaultKbps
-            qualityPopup.selectItem(at: qualities.firstIndex(of: preferred) ?? 1)
-            return
+            selected = qualities.firstIndex { $0.value == preferred } ?? 0
+            hint = sounds.first.map {
+                tr("The sound of this video on YouTube is \($0.codecName) at \($0.kbps) kbps. Converting it to a higher number makes a larger file, not better sound. Original quality keeps it as it is.",
+                   "เสียงของวิดีโอนี้บน YouTube เป็น \($0.codecName) \($0.kbps) kbps การแปลงเป็นตัวเลขที่สูงกว่าได้ไฟล์ใหญ่ขึ้น แต่เสียงไม่ได้ดีขึ้น ถ้าต้องการเสียงเหมือนต้นฉบับ ให้เลือกคุณภาพต้นฉบับ")
+            } ?? tr("Original quality keeps the sound as it is on YouTube.", "ถ้าต้องการเสียงเหมือนบน YouTube ให้เลือกคุณภาพต้นฉบับ")
+        case .original:
+            // value: which kind is remembered; 2 = Dolby, saved without yt-dlp's -x.
+            qualities = sounds.map {
+                YouTubeQuality(title: qualityTitle($0.name, $0.size), value: $0.codec == "opus" ? 0 : $0.codec.hasPrefix("mp4a") ? 1 : 2,
+                               streams: $0.id, label: "\($0.codecName) \($0.kbps) kbps")
+            }
+            if qualities.isEmpty {
+                qualities = [YouTubeQuality(title: tr("Best available", "ดีที่สุดที่มี"), value: 0, label: "original"),
+                             YouTubeQuality(title: tr("Best AAC (M4A)", "AAC ที่ดีที่สุด (M4A)"), value: 1, label: "AAC")]
+            }
+            if let kind = defaults.object(forKey: "youtubeOriginalKind") as? Int {
+                selected = qualities.firstIndex { $0.value == kind } ?? 0
+            }
+            hint = tr("Exactly the sound YouTube has, saved without converting. AAC (.m4a) also plays in Music and on iPhone; Opus (.opus) may need an app such as VLC there.",
+                      "เสียงตรงตามที่มีบน YouTube บันทึกโดยไม่แปลงไฟล์ AAC (.m4a) เปิดในแอปเพลงและบน iPhone ได้ ส่วน Opus (.opus) อาจต้องใช้แอปอย่าง VLC")
+        case .mp4:
+            var heights = single?.heights ?? []
+            if heights.isEmpty { heights = YouTubeChoices.playlistHeights }
+            qualities = heights.map { height in
+                let fps = single?.frameRate(height) ?? 0
+                return YouTubeQuality(title: qualityTitle("\(height)p" + (fps > 30 ? ", \(fps) fps" : ""), single?.videoSize(height) ?? 0),
+                                      value: height, label: "\(height)p")
+            }
+            let preferred = defaults.object(forKey: "youtubeVideoHeight") as? Int ?? YouTubeChoices.defaultHeight
+            let height = YouTubeChoices.height(from: heights, preferred: preferred)
+            selected = qualities.firstIndex { $0.value == height } ?? 0
+            hint = tr("Up to 1080p the video plays almost everywhere. Higher resolutions come in newer kinds of video that some players, such as QuickTime Player on older Macs, do not open.",
+                      "ความละเอียดไม่เกิน 1080p เปิดได้แทบทุกที่ ส่วนที่สูงกว่านั้นเป็นวิดีโอชนิดใหม่ ซึ่งบางแอปเปิดไม่ได้ เช่น QuickTime Player บน Mac รุ่นเก่า")
+        case .mkv:
+            qualities = (single?.pictureStreams ?? []).map { picture in
+                let sound = picture.hasSound ? nil : sounds.first
+                return YouTubeQuality(title: qualityTitle(picture.name, picture.size > 0 ? picture.size + (sound?.size ?? 0) : 0), value: picture.key,
+                                      streams: picture.id + (picture.hasSound ? "" : "+" + (sound?.id ?? "ba")), label: picture.name)
+            }
+            if qualities.isEmpty {
+                qualities = YouTubeChoices.playlistHeights.map {
+                    YouTubeQuality(title: tr("Up to \($0)p", "สูงสุด \($0)p"), value: $0, label: "\($0)p")
+                }
+            }
+            let preferred = defaults.integer(forKey: single == nil ? "youtubeMkvHeight" : "youtubeMkvPicture")
+            selected = preferred > 0 ? qualities.firstIndex { $0.value <= preferred } ?? 0 : 0
+            hint = tr("Picture and sound exactly as YouTube has them, joined without converting. QuickTime Player does not open MKV files: use an app such as VLC or IINA.",
+                      "ภาพและเสียงตรงตามที่มีบน YouTube รวมไฟล์โดยไม่แปลง QuickTime Player เปิดไฟล์ MKV ไม่ได้ ให้ใช้แอปอย่าง VLC หรือ IINA")
+            if let sound = sounds.first { hint = tr("Sound: \(sound.name). ", "เสียง: \(sound.name) ") + hint }
         }
-        var heights = single?.heights ?? []
-        if heights.isEmpty { heights = YouTubeChoices.playlistHeights }
-        for height in heights {
-            qualities.append(height)
-            qualityPopup.addItem(withTitle: qualityTitle("\(height)p", single?.videoSize(height) ?? 0))
+        qualityPopup.removeAllItems()
+        // (addItem(withTitle:) would drop an entry whose title is already there.)
+        for quality in qualities {
+            qualityPopup.menu?.addItem(NSMenuItem(title: quality.title, action: nil, keyEquivalent: ""))
         }
-        let preferred = defaults.object(forKey: "youtubeVideoHeight") as? Int ?? YouTubeChoices.defaultHeight
-        qualityPopup.selectItem(at: qualities.firstIndex(of: YouTubeChoices.height(from: heights, preferred: preferred)) ?? 0)
+        qualityPopup.selectItem(at: selected)
+        hintLabel.stringValue = hint
+        hintLabel.isHidden = hint.isEmpty
+        qualityPopup.setAccessibilityHelp(hint)
+        fitWindow()
+    }
+
+    /// The options page grows with the text under Quality.
+    private func fitWindow() {
+        guard let content = window.contentView, hintLabel.window === window else { return }
+        content.layoutSubtreeIfNeeded()
+        window.setContentSize(NSSize(width: 560, height: max(300, content.fittingSize.height)))
+    }
+
+    /// Another quality of the same video would be taken for the file already there: it gets its quality in
+    /// the name.
+    private func nameAddition(_ format: YouTubeFormat, _ quality: YouTubeQuality) -> String {
+        guard let title = info?.fileTitle, !title.isEmpty else { return "" }
+        let kinds = format == .original ? ["opus", "m4a"] : [format.rawValue]
+        let taken = kinds.contains { FileManager.default.fileExists(atPath: folder.appendingPathComponent("\(title).\($0)").path) }
+        return taken ? quality.label : ""
     }
 
     @objc private func browse() {
@@ -974,16 +1188,21 @@ final class YouTubeJob: NSObject, NSWindowDelegate {
 
     @objc private func startDownload() {
         guard !working, !qualities.isEmpty else { return }
-        let audio = audioOnly
+        let format = self.format
         let quality = qualities[max(0, qualityPopup.indexOfSelectedItem)]
-        defaults.set(audio ? "mp3" : "mp4", forKey: "youtubeFormat")
-        defaults.set(quality, forKey: audio ? "youtubeAudioKbps" : "youtubeVideoHeight")
+        let whole = wholePlaylist
+        defaults.set(format.rawValue, forKey: "youtubeFormat")
+        switch format {
+        case .mp4: defaults.set(quality.value, forKey: "youtubeVideoHeight")
+        case .mp3: defaults.set(quality.value, forKey: "youtubeAudioKbps")
+        case .original: defaults.set(quality.value, forKey: "youtubeOriginalKind")
+        case .mkv: defaults.set(quality.value, forKey: quality.streams == nil ? "youtubeMkvHeight" : "youtubeMkvPicture")
+        }
         if folder.standardizedFileURL == Self.downloadsFolder.standardizedFileURL {
             defaults.removeObject(forKey: "youtubeFolder")
         } else {
             defaults.set(folder.path, forKey: "youtubeFolder")
         }
-        let whole = wholePlaylist
         let url = whole ? "https://www.youtube.com/playlist?list=" + (address.playlist ?? "")
                         : "https://www.youtube.com/watch?v=" + (address.video ?? "")
         showProgressPage()
@@ -996,12 +1215,12 @@ final class YouTubeJob: NSObject, NSWindowDelegate {
         let folder = self.folder
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         partsBefore = youTubePartialFiles(folder)
-        log("youtube: download started (\(whole ? "playlist" : "video"), \(audio ? "mp3 \(quality)" : "mp4 \(quality)"))")
+        log("youtube: download started (\(whole ? "playlist" : "video"), \(format.rawValue) \(quality.label))")
 
         let process = Process()
         process.executableURL = YouTubeModule.program("yt-dlp")
-        process.arguments = youTubeDownloadArguments(url, folder: folder.path, audio: audio, height: audio ? nil : quality,
-                                                     kbps: audio ? quality : YouTubeChoices.defaultKbps, playlist: whole)
+        process.arguments = youTubeDownloadArguments(url, folder: folder.path, format: format, quality: quality, playlist: whole,
+                                                     name: whole ? "" : nameAddition(format, quality))
         let output = Pipe(), errors = Pipe()
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output

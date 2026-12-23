@@ -32,6 +32,7 @@
 #include <QtGui/QEnterEvent>
 #include <QtGui/QContextMenuEvent>
 #include <QtGui/QImage>
+#include <QtGui/QKeyEvent>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QTextDocumentFragment>
 #include <QtGui/QPalette>
@@ -331,6 +332,12 @@ QString chatMessageText(const ChatMessageFields &f, bool self, const QString &de
     return parts.join(QLatin1StringView(", "));
 }
 
+// A list in the open chat, other than its unfolded announcements.
+bool inChatMessages(const QWidget *view)
+{
+    return ancestorInheriting(view, "ChatMessageView") && !inAnnouncementPanel(view);
+}
+
 QString listContextName(const QWidget *view)
 {
     struct Context {
@@ -338,6 +345,7 @@ QString listContextName(const QWidget *view)
         const char *name;
     };
     static const Context contexts[] = {
+        { "ChatAnnouncementPanel", "Announcements" },
         { "ChatMessageView", "Messages" },
         { "MainChatPanel", "Chats" },
         { "MainFriendPanel", "Friends" },
@@ -365,6 +373,8 @@ QString firstPaintedLine(QAbstractItemView *view, const QModelIndex &index);
 QString withChatStatus(QAbstractItemView *view, int row, const QString &text, QObject *data);
 QString packageRowText(QAbstractItemView *view, int row, QObject *data);
 QString paintedListRowText(QAbstractItemView *view, int row);
+bool openClosedCurrentChat(QAbstractItemView *view, const QModelIndex &index);
+QString paintedRowLines(QAbstractItemView *view, const QModelIndex &index);
 
 // message-settings.ini next to a11y.log, read at most once a second:
 //   [messages]
@@ -575,6 +585,12 @@ QString rowText(QAbstractItemView *view, int row)
             text += QStringLiteral(", ") + reactions;
         return text;
     }
+    // Announcements: their data objects have no properties, and every row is read off one shared delegate
+    // that may still show another announcement. What LINE draws in the row is right.
+    if (inAnnouncementPanel(view) && !safeMode()) {
+        if (const QString drawn = paintedRowLines(view, idx); !drawn.isEmpty())
+            return drawn;
+    }
     // Rows LINE gives no text for (Notes posts, the photo grid, search results, sticker packages): what
     // it draws.
     if (QString painted = paintedListRowText(view, row); !painted.isEmpty())
@@ -642,6 +658,8 @@ bool rowIsBlank(QAbstractItemView *view, int row)
 // are scaled back.
 
 constexpr qreal kWindowsScale = 1.5;
+// A sender's round picture is 38 points wide at x = 12 on macOS: 57 x 57 at 18 here (Windows: up to 45).
+constexpr qreal kSenderPictureMax = 60;
 
 CaptureResult scaledCapture(const CaptureResult &cap, qreal f)
 {
@@ -686,7 +704,7 @@ QPointF messageContentPoint(const CaptureResult &cap, const QRect &rowRect)
         return false;
     };
     auto candidate = [&rowRect](const QRectF &r) {
-        const bool avatar = r.width() >= 30 && r.width() <= 45 && r.height() <= 45 && r.left() < 20;
+        const bool avatar = r.width() >= 30 && r.width() <= kSenderPictureMax && r.height() <= kSenderPictureMax && r.left() < 20;
         return r.top() >= -4 && r.width() >= 16 && r.height() >= 16 && r.width() < rowRect.width() - 20 && !avatar;
     };
     QRectF best;
@@ -732,7 +750,7 @@ QList<QPointF> messageMenuPoints(const CaptureResult &cap, const QRect &rowRect)
     add(messageContentPoint(cap, rowRect));
     QList<QRectF> parts;
     auto consider = [&parts, &rowRect](const QRectF &r) {
-        const bool avatar = r.width() >= 30 && r.width() <= 45 && r.height() <= 45 && r.left() < 20;
+        const bool avatar = r.width() >= 30 && r.width() <= kSenderPictureMax && r.height() <= kSenderPictureMax && r.left() < 20;
         if (r.top() >= -4 && r.width() >= 8 && r.height() >= 8 && r.width() < rowRect.width() - 20 && !avatar)
             parts << r;
     };
@@ -868,7 +886,8 @@ QString messageReactions(QAbstractItemView *view, int row, const QString &messag
 // filled shape with the picture as its brush).
 bool isSenderPicture(const QRectF &r)
 {
-    return r.width() >= 30 && r.width() <= 45 && r.height() >= 30 && r.height() <= 45 && r.left() < 20 && r.top() >= -4
+    return r.width() >= 30 && r.width() <= kSenderPictureMax && r.height() >= 30 && r.height() <= kSenderPictureMax
+        && r.left() < 20 && r.top() >= -4
         && qAbs(r.width() - r.height()) <= 4;
 }
 
@@ -1417,6 +1436,25 @@ bool isOpenChat(QAbstractItemView *view, QObject *data)
     return members < 0 || !count.isValid() || count.toInt() <= 0 || count.toInt() == members;
 }
 
+// LINE ignores a click on the chat it has selected itself, taking it for the open one. After Escape has
+// closed the chat, its arrow keys still select chats without opening them: VO+Space on that row did
+// nothing (2026-12-23). LINE's own Return opens it. False if the row is not such a chat.
+bool openClosedCurrentChat(QAbstractItemView *view, const QModelIndex &index)
+{
+    QObject *data = index.data(kItemDataRole).value<QObject *>();
+    if (view->currentIndex() != index || !inheritsClass(data, "ChatData") || isOpenChat(view, data)
+        || !ancestorInheriting(view, "MainChatPanel"))
+        return false;
+    a11yLog("[keyboard] chat row %d is LINE's current row but closed: opened with Return", index.row());
+    view->window()->activateWindow();
+    view->setFocus(Qt::OtherFocusReason);
+    for (const QEvent::Type type : { QEvent::KeyPress, QEvent::KeyRelease }) {
+        QKeyEvent key(type, Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
+        QCoreApplication::sendEvent(view, &key);
+    }
+    return true;
+}
+
 QString withChatStatus(QAbstractItemView *view, int row, const QString &text, QObject *data)
 {
     QString result = text;
@@ -1918,7 +1956,7 @@ public:
         const bool menu = actionName == showMenuAction();
         if (actionName != pressAction() && actionName != toggleAction() && !menu)
             return;
-        const bool messages = ancestorInheriting(m_view, "ChatMessageView") != nullptr;
+        const bool messages = inChatMessages(m_view);
         const bool picker = isPickerRow(m_view, rowData(m_view, m_row));
         // Deferred: actions arrive inside synchronous Cocoa accessibility requests.
         QMetaObject::invokeMethod(view, [view, index, messages, picker, menu] {
@@ -1964,7 +2002,8 @@ public:
             // (opening a chat, folding a section, ticking a picker row).
             if (list)
                 list->resetCursor();
-            sendClick(view->viewport(), QRectF(view->visualRect(index)).center());
+            if (!openClosedCurrentChat(view, index))
+                sendClick(view->viewport(), QRectF(view->visualRect(index)).center());
             if (picker)
                 notifyPickerRowLater(view, index.row());
             else if (list && ancestorInheriting(view, "MainChatPanel") && isCursorList(view))
@@ -1979,7 +2018,7 @@ public:
 private:
     bool hasMenu() const
     {
-        return ancestorInheriting(m_view, "ChatMessageView") || isCursorList(m_view) || isPostList(m_view)
+        return inChatMessages(m_view) || isCursorList(m_view) || isPostList(m_view)
             || (inheritsClass(m_view->window(), "ContentViewerWindow") && !ancestorInheriting(m_view, "LcListView"));
     }
 
@@ -2496,7 +2535,7 @@ void LineAccessibleList::connectModel()
     m_modelConnections << QObject::connect(model, &QAbstractItemModel::rowsRemoved, v, prune)
                        << QObject::connect(model, &QAbstractItemModel::modelReset, v, prune)
                        << QObject::connect(model, &QAbstractItemModel::layoutChanged, v, prune);
-    if (ancestorInheriting(v, "ChatMessageView")) {
+    if (inChatMessages(v)) {
         // New messages arrive as rows appended at the end; a chat being opened or scrolled back
         // loads many rows at once (or resets the model) and is not announced.
         m_modelConnections << QObject::connect(model, &QAbstractItemModel::modelReset, v, [listView] {
@@ -2569,7 +2608,7 @@ void LineAccessibleList::schedulePrune() const
 static bool isMainMessageList(const QWidget *w)
 {
     return isLineListView(w) && ancestorInheriting(w, "ChatMessageView") && !ancestorInheriting(w, "SearchDetailPanel")
-        && !ancestorInheriting(w, "LcListView") && !inMentionSuggester(w);
+        && !ancestorInheriting(w, "LcListView") && !inMentionSuggester(w) && !inAnnouncementPanel(w);
 }
 
 void LineAccessibleList::notifyCurrentRow()
@@ -2621,6 +2660,12 @@ void LineAccessibleList::focusLastVisibleRow(bool keepLastRead)
     const QModelIndex current = v->currentIndex();
     if (current.isValid() && v->viewport()->rect().intersects(v->visualRect(current)))
         return;
+    // After a search LINE's current row is the match, and it may not have scrolled there yet: the user
+    // ended up on the newest message instead of the result (user report 2026-12-23).
+    if (!keepLastRead && current.isValid()) {
+        v->scrollTo(current, QAbstractItemView::PositionAtCenter);
+        return;
+    }
     // The newest row that says something (the bottom rows can be blank spacers).
     const QRect area = v->viewport()->rect();
     int lastRow = -1;
@@ -2776,7 +2821,7 @@ bool LineAccessibleList::stepRow(int key)
     // part of a tall row off screen). Do not makeCurrent(): it scrolls back to the anchor.
     // Only older history is loaded this way: at the newest message, Down reads it again at once
     // (below), so the user knows it is the last one.
-    if (target == current && step < 0 && ancestorInheriting(v, "ChatMessageView")) {
+    if (target == current && step < 0 && inChatMessages(v)) {
         const QPersistentModelIndex anchor(v->model()->index(current, 0, v->rootIndex()));
         // LINE only loaded history when a wheel movement CROSSED the edge: a wheel
         // sent while already at zero was accepted but did nothing. Re-arm that transition
@@ -2978,7 +3023,7 @@ void LineAccessibleList::noteRowNameAsked(int row)
 {
     QAbstractItemView *v = view();
     const bool cursorList = isCursorList(v);
-    if (!v || !voiceOverRunning() || !(cursorList || ancestorInheriting(v, "ChatMessageView")))
+    if (!v || !voiceOverRunning() || !(cursorList || inChatMessages(v)))
         return;
     if (row != m_nameRow || !m_nameAt.isValid() || m_nameAt.elapsed() > 300) {
         m_nameRow = row;
@@ -3052,7 +3097,7 @@ void LineAccessibleList::syncToVoiceOverRow()
 bool LineAccessibleList::offersOlder() const
 {
     QAbstractItemView *v = view();
-    return v && !m_noOlder && voiceOverRunning() && rowCount() > 0 && ancestorInheriting(v, "ChatMessageView")
+    return v && !m_noOlder && voiceOverRunning() && rowCount() > 0 && inChatMessages(v)
         && !ancestorInheriting(v, "SearchDetailPanel") && !ancestorInheriting(v, "LcListView")
         && inheritsClass(v->model(), "ChatMessageModel");
 }
@@ -3282,7 +3327,7 @@ bool LineAccessibleList::openCursorRow(bool newWindow)
     const QPointF at = QRectF(v->visualRect(idx)).center();
     if (newWindow)
         sendDoubleClick(v->viewport(), at);
-    else
+    else if (searching || !openClosedCurrentChat(v, idx))
         sendClick(v->viewport(), at);
     return true;
 }
@@ -3569,7 +3614,6 @@ bool LineAccessibleList::openSearchResult()
         return false;
     const QModelIndex idx = v->model()->index(row, 0, v->rootIndex());
     v->scrollTo(idx);
-    sendDoubleClick(v->viewport(), QRectF(v->visualRect(idx)).center());
     // The chat this window searched: a popped-out chat window titled like it, else the main window.
     auto windowName = [](QWidget *w) {
         QAccessibleInterface *iface = QAccessible::queryAccessibleInterface(w);
@@ -3586,29 +3630,54 @@ bool LineAccessibleList::openSearchResult()
         else if (!chat && inheritsClass(top, "AllInOneWindow"))
             chat = top;
     }
+    QPointer<QAbstractItemView> messages;
+    for (auto *list : chat ? chat->findChildren<QAbstractItemView *>(QStringLiteral("lineMR_list_messages")) : QList<QAbstractItemView *>()) {
+        if (list->isVisible())
+            messages = list;
+    }
+    // The place read before the search is over (it would be taken for the match).
+    if (LineAccessibleList *list = messages ? listFor(messages) : nullptr)
+        list->resetCursor();
+    const QPersistentModelIndex before = messages ? QPersistentModelIndex(messages->currentIndex()) : QPersistentModelIndex();
+    sendDoubleClick(v->viewport(), QRectF(v->visualRect(idx)).center());
     a11yLog("[search] result row %d opened in %s", row, chat ? chat->metaObject()->className() : "-");
-    if (!chat)
+    if (!messages)
         return true;
-    QPointer<QWidget> guard(chat);
-    QTimer::singleShot(400, chat, [guard] {
-        if (!guard)
+    // LINE makes the match its current row (at once, or when older messages have loaded), but goes back
+    // to the newest message as soon as its list has the focus: the first row it moves to is the match,
+    // and the reading position is pinned there.
+    auto match = std::make_shared<QPersistentModelIndex>();
+    auto follow = [messages, before, match] {
+        const QModelIndex now = messages->currentIndex();
+        if (!match->isValid() && now.isValid() && QPersistentModelIndex(now) != before)
+            *match = now;
+    };
+    follow();
+    auto *timer = new QTimer(messages);
+    auto waited = std::make_shared<int>(0);
+    QObject::connect(messages->selectionModel(), &QItemSelectionModel::currentChanged, timer, follow);
+    QObject::connect(timer, &QTimer::timeout, timer, [timer, messages, match, waited] {
+        *waited += timer->interval();
+        if (*waited < 400 || (!match->isValid() && *waited < 1500))
             return;
-        for (auto *list : guard->findChildren<QAbstractItemView *>(QStringLiteral("lineMR_list_messages"))) {
-            if (!list->isVisible())
-                continue;
-            guard->activateWindow();
-            // Entering the messages while the search bar shows a result starts at the match.
-            list->setFocus(Qt::OtherFocusReason);
-            break;
-        }
+        timer->stop();
+        timer->deleteLater();
+        const QModelIndex row = match->isValid() ? QModelIndex(*match) : messages->currentIndex();
+        a11yLog("[search] the result is message row %d (after %d ms)", row.row(), *waited);
+        messages->window()->activateWindow();
+        LineAccessibleList *list = listFor(messages);
+        if (list && row.isValid())
+            list->setCursorRow(row.row());
+        messages->setFocus(Qt::PopupFocusReason); // keeps the pinned row (see the event filter)
     });
+    timer->start(100);
     return true;
 }
 
 int LineAccessibleList::senderPictureRow(int row, bool scroll, QRectF *picture) const
 {
     QAbstractItemView *v = view();
-    if (!v || !v->model() || row < 0 || !ancestorInheriting(v, "ChatMessageView") || rowSide(v, row) != RowSide::Received)
+    if (!v || !v->model() || row < 0 || !inChatMessages(v) || rowSide(v, row) != RowSide::Received)
         return -1;
     const QString sender = readChatMessageData(rowData(v, row)).senderMid;
     const QRect shownArea = v->viewport()->rect();
@@ -3629,8 +3698,19 @@ int LineAccessibleList::senderPictureRow(int row, bool scroll, QRectF *picture) 
         if (cap.skipped)
             return -1;
         const QRectF found = senderPicture(cap);
-        if (found.isEmpty())
+        if (found.isEmpty()) {
+            static int logged = 0;
+            if (scroll && logged++ < 20) {
+                QStringList left;
+                for (const PaintedImage &pi : cap.images)
+                    left << QStringLiteral("%1x%2@%3,%4").arg(pi.rect.width()).arg(pi.rect.height()).arg(pi.rect.x()).arg(pi.rect.y());
+                for (const PaintedShape &sh : cap.shapes)
+                    left << QStringLiteral("shape %1x%2@%3,%4%5").arg(sh.rect.width()).arg(sh.rect.height()).arg(sh.rect.x())
+                                .arg(sh.rect.y()).arg(sh.texture.isEmpty() ? QString() : QStringLiteral(" textured"));
+                a11yLog("[menu] no sender's picture in message row %d: %s", r, qPrintable(left.join(u' ')));
+            }
             continue;
+        }
         if (picture)
             *picture = fromWindows(found);
         return r;
@@ -4205,7 +4285,8 @@ QAbstractItemView *visibleMessageList()
             continue;
         for (QWidget *w : top->findChildren<QWidget *>()) {
             if (inheritsClass(w, "LcListView") && w->isVisible() && ancestorInheriting(w, "ChatMessageView")
-                && !ancestorInheriting(w, "SearchDetailPanel") && !ancestorInheriting(w, "LcListView"))
+                && !ancestorInheriting(w, "SearchDetailPanel") && !ancestorInheriting(w, "LcListView")
+                && !inAnnouncementPanel(w))
                 return static_cast<QAbstractItemView *>(w);
         }
     }

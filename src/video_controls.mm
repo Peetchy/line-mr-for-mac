@@ -112,8 +112,7 @@ bool inViewer(const QQuickItem *item)
 // The viewer stacks an image panel and a video panel; the controls exist only for a shown video.
 bool showsVideo(const QWidget *quickWidget)
 {
-    const QWidget *panel = ancestorInheriting(quickWidget, "VideoPlayerPanel");
-    return panel && panel->isVisible() && quickWidget->isVisible()
+    return viewerVideoPanelShown(quickWidget) && quickWidget->isVisible()
         && videoItem(quickWidget, QLatin1StringView("timeSlider"));
 }
 

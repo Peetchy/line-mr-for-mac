@@ -164,7 +164,7 @@ void postFocus(QWidget *w)
 bool isMessageList(const QWidget *w)
 {
     return isLineListView(w) && ancestorInheriting(w, "ChatMessageView") && !ancestorInheriting(w, "SearchDetailPanel")
-        && !ancestorInheriting(w, "LcListView") && !inMentionSuggester(w);
+        && !ancestorInheriting(w, "LcListView") && !inMentionSuggester(w) && !inAnnouncementPanel(w);
 }
 
 // The lists of a chat's Photos & videos / Links / Files window and the sticker window's packages: LINE
@@ -174,6 +174,12 @@ bool isContentList(const QWidget *w)
 {
     return isLineListView(w) && !ancestorInheriting(w, "LcListView")
         && (inheritsClass(w->window(), "ContentViewerWindow") || inheritsClass(w->window(), "StickerWindow"));
+}
+
+// The unfolded announcements over a chat's messages: the bridge's cursor there too.
+bool isAnnouncementList(const QWidget *w)
+{
+    return isLineListView(w) && inAnnouncementPanel(w);
 }
 
 // A sticker (or emoji) in the sticker window's grid (named by stickerName()).
@@ -331,8 +337,7 @@ void viewerShown(QWidget *w)
             if (!viewer || !viewer->isActiveWindow() || viewer->property("_lineA11yPlayerFocused").toBool())
                 return;
             for (QWidget *video : viewer->findChildren<QWidget *>()) {
-                const QWidget *panel = ancestorInheriting(video, "VideoPlayerPanel");
-                if (!isVideoWidget(video) || !video->isVisible() || !panel || !panel->isVisible())
+                if (!isVideoWidget(video) || !video->isVisible() || !viewerVideoPanelShown(video))
                     continue;
                 viewer->setProperty("_lineA11yPlayerFocused", true);
                 if (viewer->focusWidget() != video) {
@@ -430,6 +435,16 @@ struct SearchResult {
     QString message;
 };
 
+// The part of the chat's search bar that holds the counter and the Previous / Next result buttons.
+bool isSearchBarOfChat(QWidget *parent)
+{
+    for (QObject *child : parent->children()) {
+        if (child->isWidgetType() && chatSearchArrow(static_cast<QWidget *>(child)) != 0)
+            return true;
+    }
+    return false;
+}
+
 SearchResult chatSearchResult(QWidget *anyInChat)
 {
     SearchResult result;
@@ -440,7 +455,11 @@ SearchResult chatSearchResult(QWidget *anyInChat)
     for (QWidget *t : view->findChildren<QWidget *>()) {
         if (!t->isVisible() || !inheritsClass(t, "LcText"))
             continue;
-        if (const auto m = counter.match(extractLcTextString(t)); m.hasMatch()) {
+        // Newer LINEs draw "8/8" but keep "8 of 8 search results" (in LINE's language) as the text.
+        auto m = counter.match(extractLcTextString(t));
+        if (!m.hasMatch() && t->parentWidget() && isSearchBarOfChat(t->parentWidget()))
+            m = counter.match(paintedText(t));
+        if (m.hasMatch()) {
             result.current = m.captured(1).toInt();
             result.total = m.captured(2).toInt();
             break;
@@ -496,6 +515,89 @@ void reportSearchResultAfterKey(QWidget *w)
         if (*check)
             (*check)(100);
     });
+}
+
+// Return in the search field above the chat or friend list: LINE moves focus to the list at once, also
+// while it is still searching. The list was then empty and nothing took the user to the results when
+// they came (user report 2026-12-23), and finding nothing was silent. Waits for the results and goes to
+// the first one, or says that there are none and stays in the field. Any other key ends it.
+int g_listSearch = 0;
+
+void followListSearch(QWidget *searchField)
+{
+    auto *field = qobject_cast<QLineEdit *>(searchField);
+    QWidget *panel = ancestorInheriting(searchField, "MainChatPanel");
+    if (!panel)
+        panel = ancestorInheriting(searchField, "MainFriendPanel");
+    if (!field || !panel || field->text().trimmed().isEmpty())
+        return;
+    struct State {
+        QPointer<QLineEdit> field;
+        QPointer<QWidget> panel;
+        QString words;
+        int id = 0, waited = 0, rows = -1, stable = 0;
+        bool saidNone = false, leftField = false;
+    };
+    State state;
+    state.field = field;
+    state.panel = panel;
+    state.words = field->text().trimmed();
+    state.id = ++g_listSearch;
+    auto *timer = new QTimer(field);
+    QObject::connect(timer, &QTimer::timeout, timer, [timer, s = state]() mutable {
+        auto done = [timer] { timer->stop(); timer->deleteLater(); };
+        s.waited += timer->interval();
+        if (!s.panel || !s.field || s.id != g_listSearch || s.waited > 10000 || s.field->text().trimmed() != s.words)
+            return done();
+        QAbstractItemView *view = nullptr;
+        for (QAbstractItemView *v : s.panel->findChildren<QAbstractItemView *>()) {
+            if (isCursorList(v) && v->isVisible())
+                view = v;
+        }
+        QWidget *focus = QApplication::focusWidget();
+        if (!view || !view->model() || (focus && focus != view && focus != s.field))
+            return done(); // the user went on
+        if (focus == view)
+            s.leftField = true;
+        else if (s.leftField)
+            return done(); // back in the field for other words
+        const int rows = view->model()->rowCount(view->rootIndex());
+        s.stable = rows == s.rows ? s.stable + timer->interval() : 0;
+        s.rows = rows;
+        if (s.stable < 300)
+            return;
+        LineAccessibleList *list = LineAccessibleList::listFor(view);
+        if (rows > 0) {
+            // Watches on when all is well: at first the list still shows what it showed before.
+            const bool onRow = focus == view && (!list || list->cursorRow() >= 0);
+            if (onRow || (focus != view && s.stable < 1000))
+                return;
+            if (focus != view)
+                view->setFocus(Qt::OtherFocusReason);
+            if (list && list->cursorRow() < 0) {
+                // The first row is the heading ("Chats, 1").
+                const auto *first = view->model()->index(0, 0, view->rootIndex()).data(Qt::UserRole + 1).value<QObject *>();
+                list->setCursorRow(rows > 1 && inheritsClass(first, "SectionData") ? 1 : 0);
+            }
+            a11yLog("[search] results after %d ms: focus to the first of %d rows", s.waited, rows);
+            return;
+        }
+        // LINE names the words it did not find ("'abc'" over "No results found.").
+        if (s.saidNone || s.stable < 700)
+            return;
+        for (QWidget *t : s.panel->findChildren<QWidget *>()) {
+            if (!t->isVisible() || !inheritsClass(t, "LcText") || !extractLcTextString(t).contains(s.words))
+                continue;
+            s.saidNone = true; // keeps watching: more may still come
+            a11yLog("[search] no results after %d ms", s.waited);
+            s.leftField = false;
+            if (focus != s.field)
+                s.field->setFocus(Qt::OtherFocusReason);
+            announce(label("No results"), AnnounceWhen::LineActive);
+            return;
+        }
+    });
+    timer->start(100);
 }
 
 // ---- Tab stops ---------------------------------------------------------------------------------
@@ -613,8 +715,11 @@ void collectTabStops(QWidget *w, QList<QWidget *> &content, QList<QWidget *> &ti
         collectTabStops(c, content, titleBar, inTitleBar);
         // The message input bar: from the message input (reached from the message list above it)
         // out through its buttons, nearest first (stickers ... attach file).
-        if (inheritsClass(c, "MessageInputPanel"))
+        // LINE 26.7 creates the input before the buttons, 26.6 after them.
+        if (inheritsClass(c, "MessageInputPanel")) {
             std::reverse(stops.begin() + first, stops.end());
+            std::stable_partition(stops.begin() + first, stops.end(), [](QWidget *stop) { return isMessageInput(stop); });
+        }
         // The selection bar under Photos & videos was created right to left: read it like the screen.
         if (inheritsClass(c, "LcImage") && ancestorInheriting(c, "MediaListPanel"))
             std::stable_sort(stops.begin() + first, stops.end(), [c](QWidget *a, QWidget *b) {
@@ -625,7 +730,7 @@ void collectTabStops(QWidget *w, QList<QWidget *> &content, QList<QWidget *> &ti
         // input it belongs to.
         if (inheritsClass(c, "ChatMessageView"))
             std::stable_partition(stops.begin() + first, stops.end(), [](QWidget *stop) {
-                return (!isLineListView(stop) || ancestorInheriting(stop, "LcListView"))
+                return (!isLineListView(stop) || ancestorInheriting(stop, "LcListView") || inAnnouncementPanel(stop))
                     && !ancestorInheriting(stop, "MessageReplyLayer");
             });
         // The chat list panel: its buttons (show / hide, create chat, the ad) first, then Sort right
@@ -754,11 +859,17 @@ void collectReadingOrder(QWidget *w, QList<QWidget *> &content, QList<QWidget *>
         const qsizetype first = list.size();
         list << c;
         collectReadingOrder(c, content, titleBar, inTitleBar);
-        if (inheritsClass(c, "MessageInputPanel"))
+        if (inheritsClass(c, "MessageInputPanel")) {
             std::reverse(list.begin() + first + 1, list.end());
+            std::stable_partition(list.begin() + first + 1, list.end(), [c](QWidget *x) {
+                return atOrUnder(x, c, [](QWidget *p) { return isMessageInput(p); });
+            });
+        }
         if (inheritsClass(c, "ChatMessageView"))
             std::stable_partition(list.begin() + first + 1, list.end(), [c](QWidget *x) {
-                return !atOrUnder(x, c, [](QWidget *p) { return isLineListView(p) && !ancestorInheriting(p, "LcListView"); });
+                return !atOrUnder(x, c, [](QWidget *p) {
+                    return isLineListView(p) && !ancestorInheriting(p, "LcListView") && !inAnnouncementPanel(p);
+                });
             });
         if (inheritsClass(c, "MainChatPanel")) {
             auto rank = [c](QWidget *x) {
@@ -1834,6 +1945,7 @@ void A11yEventFilter::watchdogTick()
 
     updateTabFocusBehavior();
     labelNativeButtons();
+    giveKeyboardToQtView();
     for (QWidget *top : QApplication::topLevelWidgets()) {
         if (!top->isVisible())
             continue;
@@ -2237,6 +2349,14 @@ bool A11yEventFilter::handleKeyPress(QWidget *w, QKeyEvent *key)
             return true;
         }
     }
+    // (Keys passed on to parent widgets do not count, nor do Shift, Control, Caps Lock ... alone.)
+    if (!key->isAutoRepeat() && w == QApplication::focusWidget() && (key->key() < Qt::Key_Shift || key->key() > Qt::Key_ScrollLock)) {
+        ++g_listSearch;
+        if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) && !(key->modifiers() & kAnyModifier)
+            && (w->objectName() == QLatin1StringView("lineMR_search_chats")
+                || w->objectName() == QLatin1StringView("lineMR_search_friends")))
+            followListSearch(w);
+    }
     // The chat's search field (Return, Up / Down) and its Previous / Next result buttons: say where
     // LINE moved to.
     if (!key->isAutoRepeat() && !(key->modifiers() & kAnyModifier)
@@ -2296,7 +2416,7 @@ bool A11yEventFilter::handleKeyPress(QWidget *w, QKeyEvent *key)
             list->stepRow(key->key());
         return true;
     }
-    if (list && isContentList(w) && plainKey(key)) {
+    if (list && (isContentList(w) || isAnnouncementList(w)) && plainKey(key)) {
         if ((isListNavigationKey(key->key()) || key->key() == Qt::Key_Left || key->key() == Qt::Key_Right)
             && list->moveGridCursor(key->key()))
             return true;
@@ -2723,14 +2843,27 @@ void A11yEventFilter::handleFocusIn(QWidget *w, Qt::FocusReason reason)
             || chatSearchShowsResult(w);
         if (LineAccessibleList *list = LineAccessibleList::listFor(w)) {
             // After a search LINE's match counts, not a reading position pinned before it.
-            if (chatSearchShowsResult(w))
+            // It is pinned: LINE goes back to the newest message once its list has the focus, and the
+            // user never got to the result (user report 2026-12-23). Coming back from a menu or
+            // another window keeps the pinned row; so does LINE focusing the list a second time.
+            const QModelIndex match = static_cast<QAbstractItemView *>(w)->currentIndex();
+            static QElapsedTimer pinned;
+            const bool back = reason == Qt::PopupFocusReason || reason == Qt::ActiveWindowFocusReason
+                || (pinned.isValid() && pinned.elapsed() < 1500);
+            if (chatSearchShowsResult(w) && !(back && list->hasCursor())) {
                 list->resetCursor();
+                if (match.isValid() && reason != Qt::MouseFocusReason) {
+                    a11yLog("[search] entering the messages at LINE's match, row %d", match.row());
+                    pinned.start();
+                    list->setCursorRow(match.row());
+                }
+            }
             // Tab back into the same chat: the message last read.
             const bool tab = reason == Qt::TabFocusReason;
-            if (reason == Qt::BacktabFocusReason)
+            if (reason == Qt::BacktabFocusReason && !(chatSearchShowsResult(w) && list->hasCursor()))
                 list->focusVisibleRowOnBacktab();
             else if (returning)
-                list->focusLastVisibleRow(!chatSearchShowsResult(w)); // after a search: LINE's match
+                list->focusLastVisibleRow(!chatSearchShowsResult(w) || list->hasCursor()); // after a search: LINE's match
             else if (!tab || !list->focusRememberedRow())
                 list->focusEdgeRow(true);
         }
@@ -2933,9 +3066,51 @@ namespace {
 // LINE saw Up / Down in the message input first and switched chats ("sometimes" while writing a long
 // message, user report 2026-11-03). The key is caught here at both stages of its delivery: the
 // QWidgetWindow (where application filters already see it) and the focused input.
+// In a text field, macOS hands some Control+digit keys to the input method instead of sending a key
+// press: Control+3 came in as the text "3", Control+2 as nothing at all (2026-12-23). Their
+// ShortcutOverride always comes first: the command then runs from there, unless the key press does
+// follow, and the text it would have typed is dropped.
+struct PendingDigitCommand {
+    std::unique_ptr<QKeyEvent> key;
+    QPointer<QWidget> input;
+};
+
+PendingDigitCommand &pendingDigitCommand()
+{
+    static PendingDigitCommand *pending = new PendingDigitCommand;
+    return *pending;
+}
+
+void runPendingDigitCommand()
+{
+    PendingDigitCommand &pending = pendingDigitCommand();
+    const std::unique_ptr<QKeyEvent> key = std::move(pending.key);
+    if (!key || !pending.input || !g_filter)
+        return;
+    markUserActivity();
+    a11yLog("[command] key 0x%x, modifiers 0x%x, taken by the input method of %s", key->key(), uint(key->modifiers()),
+            pending.input->metaObject()->className());
+    g_filter->keyPressFromHook(pending.input, key.get());
+}
+
+void expectDigitCommand(QWidget *input, const QKeyEvent *key)
+{
+    if (commandKeyDigit(key) <= 0 || key->isAutoRepeat() || !input->testAttribute(Qt::WA_InputMethodEnabled))
+        return;
+    PendingDigitCommand &pending = pendingDigitCommand();
+    pending.key.reset(key->clone());
+    pending.input = input;
+    QTimer::singleShot(30, input, runPendingDigitCommand);
+}
+
 bool earlyKeyHook(void **data)
 {
     auto *event = static_cast<QEvent *>(data[1]);
+    if (event->type() == QEvent::InputMethod && pendingDigitCommand().key && data[0] == pendingDigitCommand().input.data()) {
+        event->accept();
+        *static_cast<bool *>(data[2]) = true;
+        return true;
+    }
     if (event->type() != QEvent::KeyPress && event->type() != QEvent::ShortcutOverride)
         return false;
     auto *receiver = static_cast<QObject *>(data[0]);
@@ -2944,7 +3119,13 @@ bool earlyKeyHook(void **data)
         input = static_cast<QWidget *>(receiver);
     } else if (receiver->isWindowType()) {
         QWidget *focus = QApplication::focusWidget();
-        if (!focus || focus->window()->windowHandle() != receiver)
+        if (!focus) {
+            // Right after LINE opens nothing in its window has focus: the commands work there too.
+            focus = QApplication::activeWindow();
+            if (!focus || !isCommandKey(static_cast<QKeyEvent *>(event)))
+                return false;
+        }
+        if (focus->window()->windowHandle() != receiver)
             return false;
         input = focus;
     } else {
@@ -2957,6 +3138,8 @@ bool earlyKeyHook(void **data)
         && (isContentList(input) || isPostList(input) || isViewerWindow(input->window()));
     if (g_filter && (isCommandKey(key) || transcribeThere || (isMessageList(input) && messageCommandOf(key) >= 0))) {
         if (event->type() == QEvent::KeyPress) {
+            pendingDigitCommand().key.reset(); // it came as a key press after all
+            ++g_listSearch; // the user went on: no longer waiting for a list search's results
             if (event->spontaneous())
                 markUserActivity();
             a11yLog("[command] key 0x%x, modifiers 0x%x, in %s", key->key(), uint(key->modifiers()), input->metaObject()->className());
@@ -2965,6 +3148,7 @@ bool earlyKeyHook(void **data)
             key->accept();
         } else {
             event->accept();
+            expectDigitCommand(input, key);
         }
         *static_cast<bool *>(data[2]) = true;
         return true;

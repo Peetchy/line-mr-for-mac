@@ -124,9 +124,11 @@ list_stats() {
         END { printf "%d %d\n", labelled, dead }' "$DUMP"
 }
 
-if grep -Eq 'role=AXRadioButton .*title="Chats"' "$DUMP"; then
+if grep -Eq 'role=AXRadioButton .*title="Chats[",]' "$DUMP"; then
     for label in "Friends" "Chats"; do
-        if has_line AXRadioButton "title=\"$label\"" AXPress; then ok "sidebar tab '$label' exposes AXPress"
+        # The Chats tab carries its unread count: "Chats, 999+".
+        if has_line AXRadioButton "title=\"$label\"" AXPress || has_line AXRadioButton "title=\"$label, " AXPress; then
+            ok "sidebar tab '$label' exposes AXPress"
         else bad "sidebar tab '$label' missing or without AXPress"; fi
     done
     checked=0

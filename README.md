@@ -1,17 +1,17 @@
 # Line MR for Mac (Line Mai Roo)
 
-A VoiceOver accessibility bridge for **LINE for macOS** (`/Applications/LINE.app`, 26.6.0.4004, Qt 6.6.3).
+A VoiceOver accessibility bridge for **LINE for macOS** (`/Applications/LINE.app`, 26.7.0.4043, Qt 6.6.3).
 
 ทำให้ผู้ใช้ VoiceOver ใช้ LINE บน Mac ได้ เช่น อ่านปุ่มที่ไม่มีชื่อ รายการแชท ข้อความในห้องแชท (ทั้งข้อความ ไฟล์ รูป และวันที่) และหน้าต่างการโทร พร้อมลดการแจ้งเตือนที่ VoiceOver พูดซ้ำ ๆ โดยไม่ต้องแก้ไฟล์ใน `LINE.app` และไม่ต้องปิด SIP
 
 ## การติดตั้งสำหรับผู้ใช้ / Installation
 
-**เวอร์ชันล่าสุด: [v0.4.0](https://github.com/Peetchy/line-mr-for-mac/releases/tag/v0.4.0)**
+**เวอร์ชันล่าสุด: [v0.4.1](https://github.com/Peetchy/line-mr-for-mac/releases/tag/v0.4.1)**
 
 | ไฟล์ | ลิงก์ดาวน์โหลด |
 |---|---|
-| **DMG (แนะนำ)**: ตัวติดตั้ง ตัวโปรแกรม และวิธีติดตั้ง | [LINE-MR-0.4.0.dmg](https://github.com/Peetchy/line-mr-for-mac/releases/download/v0.4.0/LINE-MR-0.4.0.dmg) |
-| **PKG**: ตัวติดตั้งอย่างเดียว | [LINE-MR-0.4.0.pkg](https://github.com/Peetchy/line-mr-for-mac/releases/download/v0.4.0/LINE-MR-0.4.0.pkg) |
+| **DMG (แนะนำ)**: ตัวติดตั้ง ตัวโปรแกรม และวิธีติดตั้ง | [LINE-MR-0.4.1.dmg](https://github.com/Peetchy/line-mr-for-mac/releases/download/v0.4.1/LINE-MR-0.4.1.dmg) |
+| **PKG**: ตัวติดตั้งอย่างเดียว | [LINE-MR-0.4.1.pkg](https://github.com/Peetchy/line-mr-for-mac/releases/download/v0.4.1/LINE-MR-0.4.1.pkg) |
 | เวอร์ชันทั้งหมด | [Releases](https://github.com/Peetchy/line-mr-for-mac/releases) |
 
 > English summary: download the `.dmg` above, allow it in **System Settings > Privacy & Security > Open Anyway** (it is not signed with an Apple Developer ID), install with `Install LINE MR.pkg` or drag `LINE MR` to Applications, then always open LINE through **LINE MR**. Details in Thai below; an English copy is in the disk image's Read Me.
@@ -20,11 +20,11 @@ A VoiceOver accessibility bridge for **LINE for macOS** (`/Applications/LINE.app
 
 - Mac ชิป Apple Silicon (M1 ขึ้นไป) และ macOS 14 ขึ้นไป
   ตรวจได้ที่เมนู Apple > About This Mac ถ้าบรรทัด Chip ขึ้นว่า Apple M1, M2, M3 หรือใหม่กว่า ใช้ได้ (ถ้าเป็น Intel ยังใช้ไม่ได้)
-- LINE จาก Mac App Store ที่ติดตั้งไว้ที่ Applications (ทดสอบกับ LINE 26.6.0 (4004) ถ้าเป็นเวอร์ชันอื่น LINE MR จะแจ้งเตือนครั้งแรก และบางส่วนอาจอ่านไม่ได้)
+- LINE จาก Mac App Store ที่ติดตั้งไว้ที่ Applications (ทดสอบกับ LINE 26.7.0 (4043) ถ้าเป็นเวอร์ชันอื่น LINE MR จะแจ้งเตือนครั้งแรก และบางส่วนอาจอ่านไม่ได้)
 
 ### ขั้นที่ 1: ดาวน์โหลด
 
-1. กดลิงก์ [LINE-MR-0.4.0.dmg](https://github.com/Peetchy/line-mr-for-mac/releases/download/v0.4.0/LINE-MR-0.4.0.dmg) ในตารางด้านบน หรือเข้าหน้า [Releases](https://github.com/Peetchy/line-mr-for-mac/releases) แล้วเลือกไฟล์ `.dmg` ในหัวข้อ Assets ของเวอร์ชันล่าสุด
+1. กดลิงก์ [LINE-MR-0.4.1.dmg](https://github.com/Peetchy/line-mr-for-mac/releases/download/v0.4.1/LINE-MR-0.4.1.dmg) ในตารางด้านบน หรือเข้าหน้า [Releases](https://github.com/Peetchy/line-mr-for-mac/releases) แล้วเลือกไฟล์ `.dmg` ในหัวข้อ Assets ของเวอร์ชันล่าสุด
 2. ถ้า Safari ถามว่าจะอนุญาตให้ดาวน์โหลดจาก github.com ไหม ให้กด **Allow**
 3. ไฟล์จะอยู่ในโฟลเดอร์ **Downloads** (เปิดด้วย Option+Command+L ใน Finder)
 4. (ไม่บังคับ) ตรวจว่าไฟล์ไม่เสียหาย ด้วยคำสั่งใน Terminal แล้วเทียบกับไฟล์ `SHA256SUMS.txt` ในหน้า Release:
@@ -159,7 +159,7 @@ xattr -dr com.apple.quarantine "/Applications/LINE MR.app"
 - **Calls:** runs inside `LineCall.app` too, so the call window's buttons (end call, microphone, speaker, video) and text can be read.
 - **Keyboard (like the Windows version):** Tab reaches every button, checkbox and link in reading order while VoiceOver runs; Space or Return presses. The chat and friend lists can be browsed with the arrows without opening each chat. In a chat, Return or Space on a message opens "See more" (long messages, then read line by line), its link, a voice message, photo, video or file; VO+Shift+M opens the message's menu.
 - **Other windows:** Settings, profiles and member lists (Qt Quick pages), share and create-chat / create-group pickers, a chat's Photos & videos / Links / Files, Notes, chat search results, the sticker window, the photo / video viewer (Play / Pause, seeking) and LINE's context menus are readable and usable from the keyboard.
-- **YouTube links:** Control+Shift+Y on a message with a YouTube link (or "Download video from YouTube" in its menu) downloads the video (MP4) or its sound (MP3), in the quality you choose, or the whole playlist. The download programs ([yt-dlp](https://github.com/yt-dlp/yt-dlp), Deno, FFmpeg) are downloaded the first time and keep themselves up to date.
+- **YouTube links:** Control+Shift+Y on a message with a YouTube link (or "Download video from YouTube" in its menu) downloads the video (MP4 or MKV) or its sound (original or MP3), in the quality you choose, or the whole playlist. The download programs ([yt-dlp](https://github.com/yt-dlp/yt-dlp), Deno, FFmpeg) are downloaded the first time and keep themselves up to date.
 - **Reactions:** messages say which reactions they have; the message menu's "React" opens LINE's reaction picker.
 - **Languages:** labels the bridge adds follow LINE's language (English, Thai, Japanese, Simplified or Traditional Chinese).
 
@@ -180,15 +180,17 @@ The plugin returns `nullptr`, so Qt falls back to its built-in theme. Meanwhile 
 ## Requirements
 
 - macOS 14 or later on Apple silicon (arm64)
-- LINE 26.6.0 (4004); on other versions the offset-based features switch themselves off
+- LINE 26.7.0 (4043); on other versions the offset-based features switch themselves off
 - Xcode Command Line Tools (clang, swiftc)
+- Qt 6.6.3 headers: LINE 26.7 no longer ships them, so run `make qt` once (official Qt into `.qt/`; needs [uv](https://docs.astral.sh/uv/)) or pass `QT_FW=<Qt 6.6.3>/lib`
 
 ## Build and run
 
 ```sh
+make qt                       # once: the official Qt 6.6.3 into .qt/
 make                          # build/libline_a11y.dylib, build/libqcocoa_a11y.dylib, build/ax_inspect
 make install                  # install and ad-hoc sign the plugin (LINE and LineCall)
-tools/line-a11y-launcher.sh --restart   # quit LINE, start it with the bridge (and swap in a bridged LineCall)
+tools/line-a11y-launcher.sh --restart   # quit LINE, start it with the bridge (LINE and LineCall)
 make test                     # automated accessibility-tree checks (restarts LINE)
 ```
 
@@ -212,7 +214,7 @@ git tag v0.1.2 && git push origin v0.1.2
 
 Running the workflow by hand (Actions > Release > Run workflow) builds without releasing; the files are attached to the run. To rebuild an existing release's files (same version), move its tag: `git tag -f v0.1.1 && git push -f origin v0.1.1`.
 
-**Update check:** `LINE MR.app` asks `https://api.github.com/repos/Peetchy/line-mr-for-mac/releases/latest` (no login, at most once a day, 8 s timeout, after LINE is open) and compares its `tag_name` with the app's `CFBundleShortVersionString`. A newer release gets an alert: Download (opens the release's `.dmg`), Later, Skip This Version. Drafts and pre-releases are never offered. Settings: `defaults read io.github.peetchy.line-mr` (`lastUpdateCheck`, `skippedVersion`); delete `lastUpdateCheck` to check again now. `LINE MR.app` opens LINE and LineCall through LaunchServices with `QT_PLUGIN_PATH` (as the launcher script does), so both keep their own microphone/camera permissions.
+**Update check:** `LINE MR.app` asks `https://api.github.com/repos/Peetchy/line-mr-for-mac/releases/latest` (no login, at most once a day, 8 s timeout, after LINE is open) and compares its `tag_name` with the app's `CFBundleShortVersionString`. A newer release gets an alert: Download (opens the release's `.dmg`), Later, Skip This Version. Drafts and pre-releases are never offered. Settings: `defaults read io.github.peetchy.line-mr` (`lastUpdateCheck`, `skippedVersion`); delete `lastUpdateCheck` to check again now. `LINE MR.app` opens LINE through LaunchServices with `QT_PLUGIN_PATH`; LINE then starts LineCall itself, which gets its path from the login session's environment (`launchctl setenv`, for about 3 seconds while LINE starts; the launcher script does the same). Both keep their own microphone/camera permissions.
 
 Logs: `$(getconf DARWIN_USER_CACHE_DIR)/jp.naver.line.mac/a11y/a11y.log`. The call window logs to `jp.naver.line.mac.LineCall/a11y/`.
 
@@ -260,14 +262,20 @@ On a message with a YouTube link (a video, a Short, or a playlist), press Contro
 
 1. A notice says to download only videos you have the right to download (YouTube's terms of service allow nothing else). Tick "Don't show this again" to skip it next time (`defaults delete io.github.peetchy.line-mr youtubeShowNotice` brings it back).
 2. The first time, LINE MR downloads its download programs (about 130 MB to download, 240 MB on disk: yt-dlp, Deno, FFmpeg and ffprobe for Apple silicon) into `~/Library/Application Support/LINE MR/youtube`. Each comes from its own project's newest release and is checked against the SHA-256 that project publishes. Before a download, at most every 3 hours, LINE MR looks for newer versions and updates what changed, so downloading keeps working when YouTube changes. Without an internet connection the programs already there are used. Deleting the folder removes them.
-3. The link is checked (the window says why if the video is private, removed, age-restricted, blocked in your country or a live stream). Then choose: for a link to a video in a playlist, this video only or the whole playlist (with the number of videos); the format, Video (MP4) or Audio only (MP3); the quality (the resolutions the video has, with the size where YouTube gives it; MP3 at 128, 192 or 320 kbps); and the folder (Downloads unless you chose another; the choices are remembered).
+3. The link is checked (the window says why if the video is private, removed, age-restricted, blocked in your country or a live stream). Then choose: for a link to a video in a playlist, this video only or the whole playlist (with the number of videos); the format and its quality, with the size where YouTube gives it (see below); and the folder (Downloads unless you chose another; the choices are remembered).
+   - **Video (MP4):** the resolutions the video has. Up to 1080p it plays almost everywhere (H.264); higher ones need a newer player.
+   - **Video, highest quality (MKV):** every resolution, frame rate and HDR version, with YouTube's best sound, joined without converting. Needs an app such as VLC or IINA.
+   - **Audio, original quality (not converted):** every sound stream YouTube has for the video, for example Opus or AAC at about 130 kbps, or surround sound at 384 kbps, saved as it is (`.opus`, `.m4a`).
+   - **Audio (MP3):** 128, 192, 256 or 320 kbps. YouTube's sound is usually about 130 kbps, so a higher number makes a larger file, not better sound.
+
+   Better streams that YouTube gives only to signed-in Premium members are not offered: LINE MR does not sign in.
 4. Download shows and speaks the progress (for a playlist "Downloading video 2 of 13"). Cancel or Escape stops it and removes the partial files. When it is done, Show in Finder shows the file. A playlist goes into a folder named after it, its videos numbered in order; videos that cannot be downloaded are skipped and counted.
 
 To turn the menu item and the key off, put `youtube=false` under `[messages]` in `$(getconf DARWIN_USER_CACHE_DIR)/jp.naver.line.mac/a11y/message-settings.ini`.
 
 Network access of LINE MR: the update check (GitHub), the speech model list and models for transcription (GitHub, Hugging Face; only when you use them), and the YouTube download (the programs from github.com/yt-dlp, github.com/denoland and ffmpeg.martin-riedl.de; the video from YouTube, only the link you chose). No chat contents are sent anywhere.
 
-บนข้อความที่มีลิงก์ YouTube กด Control+Shift+Y หรือเลือก "ดาวน์โหลดวิดีโอจาก YouTube" ในเมนูของข้อความ (VO+Shift+M) หน้าต่างของ LINE MR จะแจ้งข้อควรทราบเรื่องสิทธิ์ในการดาวน์โหลด (ติ๊ก "ไม่ต้องแสดงอีก" ได้) ครั้งแรกจะดาวน์โหลดโปรแกรมที่ใช้ดาวน์โหลด (ดาวน์โหลดประมาณ 130 MB ใช้พื้นที่ 240 MB: yt-dlp, Deno, FFmpeg) เก็บไว้ที่ `~/Library/Application Support/LINE MR/youtube` และอัปเดตเองเมื่อมีรุ่นใหม่ (ตรวจไม่เกินทุก 3 ชั่วโมง) จากนั้นตรวจลิงก์ แล้วให้เลือกวิดีโอนี้หรือทั้งเพลย์ลิสต์ รูปแบบ วิดีโอ (MP4) หรือเสียงอย่างเดียว (MP3) คุณภาพ และโฟลเดอร์ (ค่าเริ่มต้นคือ Downloads) ระหว่างดาวน์โหลดจะบอกความคืบหน้า กด Cancel หรือ Escape เพื่อยกเลิก เมื่อเสร็จกด "แสดงใน Finder" เพื่อดูไฟล์ ถ้าต้องการปิดความสามารถนี้ ให้ใส่ `youtube=false` ใต้ `[messages]` ในไฟล์ `message-settings.ini`
+บนข้อความที่มีลิงก์ YouTube กด Control+Shift+Y หรือเลือก "ดาวน์โหลดวิดีโอจาก YouTube" ในเมนูของข้อความ (VO+Shift+M) หน้าต่างของ LINE MR จะแจ้งข้อควรทราบเรื่องสิทธิ์ในการดาวน์โหลด (ติ๊ก "ไม่ต้องแสดงอีก" ได้) ครั้งแรกจะดาวน์โหลดโปรแกรมที่ใช้ดาวน์โหลด (ดาวน์โหลดประมาณ 130 MB ใช้พื้นที่ 240 MB: yt-dlp, Deno, FFmpeg) เก็บไว้ที่ `~/Library/Application Support/LINE MR/youtube` และอัปเดตเองเมื่อมีรุ่นใหม่ (ตรวจไม่เกินทุก 3 ชั่วโมง) จากนั้นตรวจลิงก์ แล้วให้เลือกวิดีโอนี้หรือทั้งเพลย์ลิสต์ รูปแบบ (วิดีโอ MP4, วิดีโอคุณภาพสูงสุด MKV รวมถึง HDR, เสียงคุณภาพต้นฉบับที่ไม่แปลงไฟล์ รวมถึงเสียงรอบทิศทางถ้าคลิปมี, หรือเสียง MP3) คุณภาพ และโฟลเดอร์ (ค่าเริ่มต้นคือ Downloads) ระหว่างดาวน์โหลดจะบอกความคืบหน้า กด Cancel หรือ Escape เพื่อยกเลิก เมื่อเสร็จกด "แสดงใน Finder" เพื่อดูไฟล์ ถ้าต้องการปิดความสามารถนี้ ให้ใส่ `youtube=false` ใต้ `[messages]` ในไฟล์ `message-settings.ini`
 
 ### Focus highlight / กรอบโฟกัส
 
@@ -308,7 +316,7 @@ width=4
 
 ## Status and limits
 
-- Verified only against LINE 26.6.0 (4004) on arm64.
+- Verified only against LINE 26.7.0 (4043) on arm64.
 - Ported from the Windows version 0.5.5 (2026-11-02) and checked in a logged-in LINE through the accessibility tree and synthesized keys: menus (VO+Shift+M on messages, chat rows, photos, Notes posts), the reaction picker, stickers, Photos & videos, Notes, chat search and the Control keys. Not yet heard with VoiceOver by a user; calls, the video player, sub-menus and the "Pinned" mark still need testing.
 - Stickers, videos, locations and contacts are only recognised once they have been seen on screen. Group sender names and the call window's labels need more testing.
 - This is an unofficial, independent project. It is not affiliated with or endorsed by LY Corporation / LINE.

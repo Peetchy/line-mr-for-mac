@@ -55,6 +55,12 @@ bool inheritsAnyClass(const QObject *object, std::initializer_list<const char *>
 QWidget *ancestorInheriting(const QWidget *w, const char *className);
 // LINE's @ mention suggestions (UserMentionSuggester) or a widget inside them: left to LINE.
 bool inMentionSuggester(const QWidget *w);
+// The viewer (MediaViewerWindow) stacks a picture panel and a video panel, both "visible": LINE raises
+// the one it shows. True if `inVideoPanel`, a widget in the video panel, is in the one shown.
+bool viewerVideoPanelShown(const QWidget *inVideoPanel);
+// The announcement bar over a chat's messages (ChatAnnouncementPanel) or a widget inside it. Unfolded,
+// it holds a list of its own, which is not the chat's message list.
+bool inAnnouncementPanel(const QWidget *w);
 // The window of the message input `input` shows LINE's @ mention suggestions.
 bool mentionSuggesterShown(const QWidget *input);
 

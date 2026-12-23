@@ -189,11 +189,21 @@ void bootstrap()
         qAddPreRoutine(startBridgePreRoutine);
 }
 
+// The launchers set QT_PLUGIN_PATH for the whole login session for a few seconds, so that the LineCall
+// LINE starts gets it: any other Qt application opened just then must not notice.
+bool hostIsLine()
+{
+    NSString *host = [NSBundle mainBundle].bundleIdentifier;
+    return [host isEqualToString:@"jp.naver.line.mac"] || [host isEqualToString:@"jp.naver.line.mac.LineCall"];
+}
+
 } // namespace
 } // namespace line_a11y
 
 __attribute__((constructor)) static void lineA11yImageLoaded()
 {
+    if (!line_a11y::hostIsLine())
+        return;
     line_a11y::a11yLog("[plugin] image mapped (pid %d)", getpid());
 }
 
@@ -205,6 +215,7 @@ extern "C" Q_DECL_EXPORT QT_PREPEND_NAMESPACE(QPluginMetaData) qt_plugin_query_m
 
 extern "C" Q_DECL_EXPORT QT_PREPEND_NAMESPACE(QObject) *qt_plugin_instance()
 {
-    line_a11y::bootstrap();
+    if (line_a11y::hostIsLine())
+        line_a11y::bootstrap();
     return nullptr; // fall back to Qt's built-in Cocoa platform theme
 }

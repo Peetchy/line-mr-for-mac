@@ -126,6 +126,31 @@ QStringList classReport(id object)
 
 } // namespace
 
+void giveKeyboardToQtView()
+{
+    @autoreleasepool {
+        if (NSApp.active && !NSApp.keyWindow && !NSApp.modalWindow) {
+            // LINE in front, its window on screen, but not the key window: no key arrives either.
+            for (NSWindow *candidate in NSApp.orderedWindows) {
+                if (candidate.visible && candidate.canBecomeKeyWindow && (candidate.styleMask & NSWindowStyleMaskTitled)
+                    && [NSStringFromClass([candidate.contentView class]) hasPrefix:@"QNSView"]) {
+                    [candidate makeKeyWindow];
+                    a11yLog("[keyboard] LINE is in front without a key window: \"%s\" is now %s", candidate.title.UTF8String,
+                            candidate.keyWindow ? "key" : "still not key");
+                    break;
+                }
+            }
+        }
+        NSWindow *window = NSApp.active ? NSApp.keyWindow : nil;
+        NSView *view = window.contentView;
+        if (!view || window.firstResponder != window || !view.acceptsFirstResponder
+            || ![NSStringFromClass([view class]) hasPrefix:@"QNSView"])
+            return;
+        const BOOL done = [window makeFirstResponder:view];
+        a11yLog("[keyboard] the key window had no first responder: Qt's view %s", done ? "takes the keys" : "refused");
+    }
+}
+
 QStringList nativeButtonReport()
 {
     QStringList lines;

@@ -83,8 +83,7 @@ if pgrep -x LINE >/dev/null; then
     fi
 fi
 
-# Calls run in LineCall.app, which can only map the plugin from its own cache directory; the bridge
-# in LINE points LineCall's QT_PLUGIN_PATH there (src/call_launch_hook.h).
+# Calls run in LineCall.app, which can only map the plugin from its own cache directory.
 CALL_DEST="${CACHE_DIR%/}/$BUNDLE_ID.LineCall/a11y/platformthemes/libline_a11y.dylib"
 if [[ ! -f "$CALL_DEST" ]] || ! cmp -s "$DEST" "$CALL_DEST"; then
     mkdir -p "$(dirname "$CALL_DEST")"
@@ -103,35 +102,38 @@ if [[ -f "$SRC_SHIM" ]] && { [[ ! -f "$CALL_SHIM" ]] || ! cmp -s "$SRC_SHIM" "$C
     echo "Installed $CALL_SHIM"
 fi
 
+# LINE starts LineCall itself, through LaunchServices, which drops the environment a sandboxed app
+# passes; and since 26.7 a LineCall that LINE did not start gets no connection and quits after 13 s. The
+# login session's environment does reach it, so QT_PLUGIN_PATH is set there while LINE starts (about 3 s).
+# LINE has its own value (below), and the plugin does nothing in other applications.
+CALL_ROOT="$(dirname "$(dirname "$CALL_DEST")")"
+PREVIOUS_PATH="$(launchctl getenv QT_PLUGIN_PATH || true)"
+[[ "$PREVIOUS_PATH" == "$CALL_ROOT" ]] && PREVIOUS_PATH=""   # left by a launcher that was killed
+restore_session_path() {
+    if [[ -n "$PREVIOUS_PATH" ]]; then
+        launchctl setenv QT_PLUGIN_PATH "$PREVIOUS_PATH"
+    else
+        launchctl unsetenv QT_PLUGIN_PATH
+    fi
+}
+launchctl setenv QT_PLUGIN_PATH "$CALL_ROOT"
+
 export QT_PLUGIN_PATH="$PLUGIN_ROOT"
 echo "Launching LINE with QT_PLUGIN_PATH=$QT_PLUGIN_PATH"
 echo "Bridge log: $PLUGIN_ROOT/a11y.log"
+
+# Put the login session's environment back as soon as LineCall runs with the bridge (20 s at most).
+(
+    for _ in $(seq 1 80); do
+        pid="$(pgrep -x LineCall || true)"
+        [[ -n "$pid" && "$(cat "$CALL_ROOT/session.running" 2>/dev/null)" == "$pid"* ]] && break
+        sleep 0.25
+    done
+    restore_session_path
+) >/dev/null 2>&1 &
 
 if [[ $FOREGROUND -eq 1 ]]; then
     exec "$LINE_BIN"
 fi
 nohup "$LINE_BIN" >/dev/null 2>&1 &
 echo "LINE started (pid $!)"
-
-# LINE starts LineCall through LaunchServices, which drops any environment or arguments a
-# sandboxed app passes, and it replaces a LineCall started before it. So wait for LINE's own
-# LineCall and swap it for one with the bridge; LINE keeps talking to the new instance.
-CALL_BIN="$LINE_APP/Contents/Frameworks/LineCall.app/Contents/MacOS/LineCall"
-if [[ -x "$CALL_BIN" ]]; then
-    (
-        for _ in $(seq 1 120); do
-            pgrep -x LineCall >/dev/null && break
-            sleep 0.25
-        done
-        sleep 1
-        # Killing it on purpose is not a crash (src/plugin_main.mm, crash guard).
-        rm -f "$(dirname "$(dirname "$CALL_DEST")")/session.running"
-        pkill -x LineCall 2>/dev/null || true
-        for _ in $(seq 1 20); do
-            pgrep -x LineCall >/dev/null || break
-            sleep 0.25
-        done
-        QT_PLUGIN_PATH="$(dirname "$(dirname "$CALL_DEST")")" nohup "$CALL_BIN" >/dev/null 2>&1 &
-    ) >/dev/null 2>&1 &
-    echo "LineCall will be restarted with the bridge"
-fi

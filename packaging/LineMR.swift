@@ -2,8 +2,8 @@
 //
 // The bridge (Contents/Resources/libline_a11y.dylib) is copied to the only places LINE's and
 // LineCall's sandboxes may map code from, LINE is started with QT_PLUGIN_PATH pointing there, and
-// LINE's call helper is swapped for one with the bridge. tools/line-a11y-launcher.sh does the same
-// from a shell.
+// the login session's QT_PLUGIN_PATH points to LineCall's copy while LINE starts its call helper.
+// tools/line-a11y-launcher.sh does the same from a shell.
 //
 // Apps are opened through LaunchServices (not spawned as children) so that LINE and LineCall stay
 // their own "responsible process" for microphone and camera permissions.
@@ -12,7 +12,7 @@ import AppKit
 
 let lineID = "jp.naver.line.mac"
 let callID = "jp.naver.line.mac.LineCall"
-let testedVersion = "26.6.0 (4004)"
+let testedVersion = "26.7.0 (4043)"
 let repository = "Peetchy/line-mr-for-mac"
 let currentVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
 
@@ -227,30 +227,47 @@ func checkVersion(_ lineURL: URL) {
     defaults.set(version, forKey: "acceptedLINEVersion")
 }
 
-/// LINE starts LineCall through LaunchServices without our environment and replaces a LineCall started
-/// before it, so wait for LINE's own LineCall and swap it for one with the bridge (LINE keeps talking to
-/// the new instance).
-func swapCallHelper(_ callURL: URL, _ callDir: URL) {
-    guard FileManager.default.fileExists(atPath: callURL.path) else { return }
-    var call: NSRunningApplication?
-    wait(30) {
-        call = running(callID)
-        return call != nil
+/// The environment launchd gives to every application opened from now on.
+@discardableResult
+func launchctl(_ arguments: String...) -> String {
+    let process = Process(), pipe = Pipe()
+    process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+    process.arguments = arguments
+    process.standardOutput = pipe
+    do { try process.run() } catch {
+        log("launchctl \(arguments.first ?? ""): \(error.localizedDescription)")
+        return ""
     }
-    guard let old = call else {
-        log("LineCall did not start")
-        return
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+/// LINE starts LineCall itself, through LaunchServices, which drops the environment a sandboxed app
+/// passes; and since 26.7 a LineCall that LINE did not start gets no connection to LINE and quits after
+/// 13 seconds, so it cannot be swapped for a bridged one. The login session's own environment does reach
+/// it: QT_PLUGIN_PATH is set there from just before LINE opens until LineCall runs (about 3 seconds).
+/// LINE's own value, given with the launch, wins over it, and the plugin ignores every other application.
+struct SessionPluginPath {
+    private static let name = "QT_PLUGIN_PATH"
+    private let previous: String
+
+    init(_ callDir: URL) {
+        let current = launchctl("getenv", Self.name)
+        previous = current == callDir.path ? "" : current // ours: left by a LINE MR that was killed
+        launchctl("setenv", Self.name, callDir.path)
     }
-    if hasBridge(old, callDir) { return }
-    wait(1) { false }
-    // Killing it on purpose is not a crash.
-    try? FileManager.default.removeItem(at: callDir.appendingPathComponent("session.running"))
-    kill(old.processIdentifier, SIGTERM)
-    wait(5) { old.isTerminated }
-    guard let new = open(callURL, pluginPath: callDir, activate: false) else { return }
-    log("started LineCall \(new.processIdentifier)")
-    if !wait(15, until: { hasBridge(new, callDir) }) {
-        log("the bridge did not load in LineCall")
+
+    func restore() {
+        if previous.isEmpty { launchctl("unsetenv", Self.name) } else { launchctl("setenv", Self.name, previous) }
+    }
+}
+
+func waitForCallHelper(_ callDir: URL) {
+    if wait(20, until: { running(callID).map { hasBridge($0, callDir) } ?? false }) {
+        log("the bridge is running in LineCall")
+    } else {
+        log(running(callID) == nil ? "LineCall did not start" : "the bridge did not load in LineCall")
     }
 }
 
@@ -268,7 +285,6 @@ func run() {
     }
     let lineDir = cache.appendingPathComponent("\(lineID)/a11y")
     let callDir = cache.appendingPathComponent("\(callID)/a11y")
-    let callURL = lineURL.appendingPathComponent("Contents/Frameworks/LineCall.app")
     log("LINE MR \(currentVersion), LINE at \(lineURL.path)")
 
     checkVersion(lineURL)
@@ -301,18 +317,22 @@ func run() {
         if let call = running(callID) { wait(5) { call.isTerminated } }
     }
 
+    let sessionPath = SessionPluginPath(callDir)
     guard let line = open(lineURL, pluginPath: lineDir, activate: true) else {
+        sessionPath.restore()
         fail(tr("Could not open LINE", "เปิด LINE ไม่ได้"), noLog)
     }
     log("started LINE \(line.processIdentifier)")
     if !wait(30, until: { hasBridge(line, lineDir) || line.isTerminated }) || line.isTerminated {
+        sessionPath.restore()
         log("the bridge did not load in LINE")
         alert(tr("VoiceOver support did not start", "ส่วนเสริม VoiceOver ไม่ทำงาน"),
               tr("LINE opened, but without VoiceOver support. Quit LINE and open LINE MR again. ", "LINE เปิดแล้วแต่ไม่มีส่วนเสริม VoiceOver ให้ปิด LINE แล้วเปิด LINE MR อีกครั้ง ") + noLog)
         exit(1)
     }
     log("the bridge is running in LINE")
-    swapCallHelper(callURL, callDir)
+    waitForCallHelper(callDir)
+    sessionPath.restore()
     checkForUpdate()
     exit(0)
 }
